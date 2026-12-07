@@ -3,11 +3,17 @@
     :title="formFillCopy.panels.update.title"
     :description="formFillCopy.panels.update.description"
   >
+    <AcuMessage
+      v-if="settings.message.value && settings.message.value.scope === 'settings'"
+      :kind="settings.message.value.kind"
+    >
+      {{ settings.message.value.text }}
+    </AcuMessage>
     <div class="acu-form-fill-update-settings-panel__settings-groups">
       <section class="acu-form-fill-update-settings-panel__setting-group">
         <AcuFormRow
           label="Preset API điền bảng"
-          hint="Mặc định dùng API hiện tại; sau khi chọn chỉ ảnh hưởng chức năng điền bảng."
+          hint="Mặc định dùng API hiện tại, chọn riêng thì chỉ ảnh hưởng chức năng điền bảng."
         >
           <AcuSelect
             :options="tableApiPresetOptions"
@@ -19,7 +25,7 @@
 
         <AcuFormRow
           label="Khoảng cách tự động điền bảng"
-          hint="Sau khi tích lũy đủ số phản hồi AI có thể cập nhật đã chọn, tự động điền bảng một lần."
+          hint="Mỗi khi tích lũy đủ số phản hồi AI chỉ định thì tự điền bảng một lần."
         >
           <AcuSelect
             :options="updateEveryOptions"
@@ -83,6 +89,7 @@ import { formFillCopy } from "../copy/form-fill-copy";
 import AcuDisclosureGroup from "./_lib/AcuDisclosureGroup.vue";
 import AcuFormRow from "./_lib/AcuFormRow.vue";
 import AcuInput from "./_lib/AcuInput.vue";
+import AcuMessage from "./_lib/AcuMessage.vue";
 import AcuPanel from "./_lib/AcuPanel.vue";
 import AcuSelect, { type AcuSelectOption } from "./_lib/AcuSelect.vue";
 import AcuToggle from "./_lib/AcuToggle.vue";
@@ -117,6 +124,7 @@ const advancedKeys = new Set<NumberSettingKey>([
   "updateBatchSize",
   "skipUpdateFloors",
   "autoUpdateTokenThreshold",
+  "tableFillMinResponseLength",
   "tableMaxRetries",
 ]);
 

@@ -86,7 +86,7 @@ beforeEach(() => {
   mockCurrentJsonTableDataRef.value = {
     sheet_0: { name: '背包物品表', content: [['row_id', '物品名'], ['1', '铁剑']] },
     sheet_1: {
-      name: '纪要表',
+      name: 'Bảng kỷ yếu',
       content: [
         ['row_id', '事件'],
         ['1', '冈部遇到了红莉栖'],
@@ -208,8 +208,8 @@ describe('I4: 合并纪要完整流程', () => {
         content: [['row_id', '事件']],
         sourceData: { note: '纪要' },
       };
-      const result = formatTableStructure('纪要表', [['合并纪要1']], tableObj, 0);
-      expect(result).toContain('纪要表');
+      const result = formatTableStructure('kỷ yếu', [['合并纪要1']], tableObj, 0);
+      expect(result).toContain('kỷ yếu');
       expect(result).toContain('合并纪要1');
     });
   });

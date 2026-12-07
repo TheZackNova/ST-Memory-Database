@@ -34,6 +34,7 @@
 import { computed } from 'vue';
 import AcuButton from './_lib/AcuButton.vue';
 import ContinuationSessionFeed from './ContinuationSessionFeed.vue';
+import { formatContinuationStopReason } from '../copy/error-enum-labels';
 import type { AgentSessionEntry_ACU } from '../../service/continuation/agent/agent-session-log'; // arch-ok: 仅类型导入，用于 props 标注，编译后无运行时依赖
 import type { ContinuationTask_ACU } from '../../service/continuation/model'; // arch-ok: 仅类型导入，用于 props 标注，编译后无运行时依赖
 
@@ -87,7 +88,7 @@ const placeholder = computed(() => {
 const notice = computed(() => {
   if (props.awaitingHost) return 'SillyTavern đang tạo nội dung. Bấm «Dừng» sẽ ngắt cả Agent lẫn việc tạo của SillyTavern.';
   if (props.task?.stopReason && props.task.stopReason !== 'manual') {
-    return `Tác vụ đã dừng: ${props.task.stopReason}. Nhập chỉ dẫn mới rồi gửi để tiếp tục.`;
+    return `Tác vụ đã dừng: ${formatContinuationStopReason(props.task.stopReason)}. Nhập chỉ thị mới rồi gửi để tiếp tục.`;
   }
   if (props.task?.lastError) return `Lần trước thất bại: ${props.task.lastError.message}`;
   return '';

@@ -334,7 +334,8 @@ import { migrateLegacySummaryVectorIndexToContentAddressed_ACU } from '../../ser
                   '• Các bảng có trong mẫu sẽ bị ghi đè (chỉ giữ tiêu đề cột, xóa dữ liệu)\n' +
                   '• Các bảng không có trong mẫu sẽ bị bỏ qua (dữ liệu cục bộ giữ nguyên)\n' +
                   '• Thao tác này chỉ ảnh hưởng tin nhắn AI mới nhất\n' +
-                  '• Xóa dữ liệu trò chuyện của tầng mới nhất là có thể khôi phục bình thường\n\n' +
+                  '• Nếu tầng đó đã có nhiều ứng viên Swipe, sau khi ghi đè bản lưu bảng Swipe của tầng sẽ hết hạn, sau này chuyển Swipe ở tầng đó bảng sẽ không đổi theo;' +
+                  ' hiện chỉ có thể xóa tầng AI đó rồi tạo lại để khôi phục\n\n' +
                   'Xác nhận tiếp tục?')) {
           return;
       }
@@ -393,16 +394,15 @@ import { migrateLegacySummaryVectorIndexToContentAddressed_ACU } from '../../ser
         }
 
         if (showToast) {
-            if (normalizedScope === 'chat') {
-                const warning = typeof result === 'object' && 'postCommitWarning' in result && typeof result.postCommitWarning === 'string'
-                    ? result.postCommitWarning
-                    : '';
-                showToastr_ACU(warning ? 'warning' : 'success', warning || 'Mẫu của cuộc trò chuyện hiện tại đã khôi phục về mặc định! Chỉ ảnh hưởng cuộc trò chuyện hiện tại, không đổi mẫu toàn cục.', {
-                    acuToastCategory: warning ? ACU_TOAST_CATEGORY_ACU.ERROR : ACU_TOAST_CATEGORY_ACU.IMPORT,
-                });
-            } else {
-                showToastr_ACU('success', 'Mẫu toàn cục đã khôi phục về mặc định! Mẫu đã được cập nhật nhưng không ảnh hưởng dữ liệu cục bộ của cuộc trò chuyện hiện tại.');
-            }
+            const warning = typeof result === 'object' && 'postCommitWarning' in result && typeof result.postCommitWarning === 'string'
+                ? result.postCommitWarning
+                : '';
+            const successText = normalizedScope === 'chat'
+                ? 'Mẫu của cuộc trò chuyện hiện tại đã khôi phục về mặc định! Chỉ ảnh hưởng cuộc trò chuyện hiện tại, không đổi mẫu toàn cục.'
+                : 'Mẫu toàn cục đã khôi phục về mặc định! Mẫu đã được cập nhật nhưng không ảnh hưởng dữ liệu cục bộ của cuộc trò chuyện hiện tại.';
+            showToastr_ACU(warning ? 'warning' : 'success', warning || successText, {
+                acuToastCategory: warning ? ACU_TOAST_CATEGORY_ACU.ERROR : ACU_TOAST_CATEGORY_ACU.IMPORT,
+            });
         }
         logDebug_ACU(`Table template has been reset to default for scope: ${normalizedScope}. updatePresetSelection=${updatePresetSelection}`);
         return true;

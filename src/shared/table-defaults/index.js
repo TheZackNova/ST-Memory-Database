@@ -17,6 +17,11 @@ import { chronicleSheet } from './chronicle.js';
 import { optionsSheet } from './options.js';
 import { mateConfig } from './mate.js';
 import { romanceDefaultSheetOverrides } from './romance-overrides.js';
+import { LEGACY_TABLE_TEMPLATE_SNAPSHOTS_V147_ACU as LEGACY_TABLE_TEMPLATE_SNAPSHOTS_V147_ZH_ACU } from './legacy-v147-snapshots.js';
+import { LEGACY_TABLE_TEMPLATE_SNAPSHOTS_VI129_ACU } from './legacy-vi129-snapshots.js';
+
+// Ảnh chụp mẫu mặc định cũ chưa sửa: 1.4.7 tiếng Trung của upstream + 1.2.9 bản Việt hoá.
+const LEGACY_TABLE_TEMPLATE_SNAPSHOTS_V147_ACU = Object.freeze([...LEGACY_TABLE_TEMPLATE_SNAPSHOTS_V147_ZH_ACU, ...LEGACY_TABLE_TEMPLATE_SNAPSHOTS_VI129_ACU]);
 import { legacyZhOriginalSheets, legacyZhRomanceSheets } from './legacy-zh-names.js';
 
 function cloneTableDefault_ACU(value) {
@@ -218,5 +223,6 @@ export {
   questsEventsSheet,
   chronicleSheet,
   optionsSheet,
-  mateConfig
+  mateConfig,
+  LEGACY_TABLE_TEMPLATE_SNAPSHOTS_V147_ACU
 };

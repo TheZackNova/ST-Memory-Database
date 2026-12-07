@@ -1,5 +1,5 @@
 import type { TableDataObject_ACU } from '../../shared/models/table-data';
-import { isSummaryOrOutlineTable_ACU, logDebug_ACU } from '../../shared/utils';
+import { isSummaryOrOutlineTable_ACU, logDebug_ACU, logError_ACU } from '../../shared/utils';
 import { readIsolatedTagData_ACU } from '../../data/repositories/chat-message-data-repo';
 import { getChatArray_ACU } from '../chat/chat-service';
 import { currentJsonTableData_ACU, getCurrentIsolationKey_ACU } from '../runtime/state-manager';
@@ -186,20 +186,36 @@ export async function importTableJsonThroughCommit_ACU(
     };
   }
 
+  const reloadAfterPostCommitIssue = async (baseMessage: string): Promise<string> => {
+    try {
+      const reloadResult = await reloadStorageProvider();
+      if (reloadResult && (!reloadResult.ok || reloadResult.degraded)) {
+        const detail = [reloadResult.failureCode, reloadResult.error].filter(Boolean).join(': ') || 'Tải lại runtime chưa hoàn tất hoặc đã hạ cấp';
+        logError_ACU(`[TableImport] ${baseMessage} 重载运行时失败/降级：${detail}`, reloadResult);
+        return `${baseMessage} (tải lại runtime thất bại/hạ cấp: ${detail})`;
+      }
+      return baseMessage;
+    } catch (reloadError) {
+      const detail = reloadError instanceof Error ? reloadError.message : String(reloadError);
+      logError_ACU(`[TableImport] ${baseMessage} 重载运行时异常：${detail}`, reloadError);
+      return `${baseMessage} (tải lại runtime gặp lỗi: ${detail})`;
+    }
+  };
+
   const provider = getStorageProvider();
   if (typeof provider.replaceAllData !== 'function') {
-    await reloadStorageProvider();
-    return { success: false, persisted: true, failureStage: 'post_commit_runtime', error: 'Dữ liệu nhập đã được lưu, nhưng storage provider hiện tại không hỗ trợ thay thế toàn bộ runtime; đã thử tải lại runtime.' };
+    const error = await reloadAfterPostCommitIssue('Dữ liệu nhập đã được lưu, nhưng storage provider hiện tại không hỗ trợ thay thế toàn bộ runtime; đã thử tải lại runtime.');
+    return { success: false, persisted: true, failureStage: 'post_commit_runtime', error };
   }
   try {
     const replaceResult = await provider.replaceAllData(commitResult.tableData);
     if (!replaceResult.success) {
-      await reloadStorageProvider();
-      return { success: false, persisted: true, failureStage: 'post_commit_runtime', error: `Dữ liệu nhập đã được lưu, nhưng thay thế toàn bộ runtime thất bại; đã thử tải lại runtime: ${replaceResult.error || 'Lỗi không xác định'}` };
+      const error = await reloadAfterPostCommitIssue(`Dữ liệu nhập đã được lưu, nhưng thay thế toàn bộ runtime thất bại; đã thử tải lại runtime: ${replaceResult.error || 'Lỗi không xác định'}`);
+      return { success: false, persisted: true, failureStage: 'post_commit_runtime', error };
     }
   } catch (error) {
-    await reloadStorageProvider();
-    return { success: false, persisted: true, failureStage: 'post_commit_runtime', error: `Dữ liệu nhập đã được lưu, nhưng thay thế toàn bộ runtime gặp lỗi; đã thử tải lại runtime: ${error instanceof Error ? error.message : String(error)}` };
+    const message = await reloadAfterPostCommitIssue(`Dữ liệu nhập đã được lưu, nhưng thay thế toàn bộ runtime gặp lỗi; đã thử tải lại runtime: ${error instanceof Error ? error.message : String(error)}`);
+    return { success: false, persisted: true, failureStage: 'post_commit_runtime', error: message };
   }
 
   const hasSummaryTables = Object.keys(commitResult.tableData)

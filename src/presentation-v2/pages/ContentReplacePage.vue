@@ -14,7 +14,7 @@
       >
         <AcuFormRow
           label="Preset API"
-          hint="Mặc định dùng API hiện tại; sau khi chọn chỉ ảnh hưởng việc thay thế nội dung."
+          hint="Mặc định dùng API hiện tại, chọn riêng thì chỉ ảnh hưởng thay thế nội dung."
         >
           <AcuSelect
             :options="apiOptions"
@@ -25,7 +25,7 @@
         </AcuFormRow>
 
         <div class="acu-v2-content-replace-page__number-grid">
-          <AcuFormRow label="Độ dài nội dung tối thiểu" hint="Thấp hơn giá trị này thì bỏ qua tối ưu.">
+          <AcuFormRow label="Độ dài nội dung tối thiểu" hint="Thấp hơn số chữ này thì bỏ qua tối ưu.">
             <AcuInput
               :model-value="store.minLength"
               type="number"
@@ -34,7 +34,7 @@
               @change="store.setNumber('minLength', $event)"
             />
           </AcuFormRow>
-          <AcuFormRow label="Số mục thay thế tối đa" hint="Số đề xuất tối đa chấp nhận trong một lần.">
+          <AcuFormRow label="Số mục thay thế tối đa" hint="Số sửa đổi tối đa được nhận mỗi lần.">
             <AcuInput
               :model-value="store.maxOptimizations"
               type="number"
@@ -46,7 +46,7 @@
           </AcuFormRow>
           <AcuFormRow
             label="Số vòng tối ưu"
-            hint="Kiểm tra lại kết quả tối ưu; đặt quá cao sẽ tăng thời gian chờ."
+            hint="Kiểm tra lại kết quả tối ưu, số lần quá cao sẽ tăng thời gian chờ."
           >
             <AcuInput
               :model-value="store.loopCount"
@@ -182,7 +182,7 @@
         :description="contentReplaceCopy.panels.filter.description"
       >
         <div class="acu-v2-content-replace-page__form-grid">
-          <AcuFormRow label="Thẻ trích xuất" hint="Nhiều thẻ phân cách bằng dấu phẩy, để trống thì không trích xuất.">
+          <AcuFormRow label="Thẻ trích xuất" hint="Nhiều thẻ phân tách bằng dấu phẩy, để trống thì không trích xuất.">
             <AcuInput
               :model-value="store.extractTags"
               type="text"
@@ -192,7 +192,7 @@
               "
             />
           </AcuFormRow>
-          <AcuFormRow label="Thẻ loại trừ" hint="Nhiều thẻ phân cách bằng dấu phẩy, để trống thì không loại trừ.">
+          <AcuFormRow label="Thẻ loại trừ" hint="Nhiều thẻ phân tách bằng dấu phẩy, để trống thì không loại trừ.">
             <AcuInput
               :model-value="store.excludeTags"
               type="text"
@@ -231,7 +231,7 @@
       >
         <AcuFormRow
           label="Văn bản kiểm thử"
-          hint="Nhập một đoạn nội dung AI mô phỏng để kiểm tra prompt và định dạng trả về."
+          hint="Nhập một đoạn nội dung thử để kiểm tra prompt và định dạng trả về."
         >
           <AcuTextarea
             :model-value="store.testInput"

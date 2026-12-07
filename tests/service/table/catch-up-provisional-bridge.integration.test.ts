@@ -34,6 +34,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../../src/data/gateways/chat-gateway', () => ({
   getChatArray_ACU: vi.fn(() => mocks.chat),
   saveChatToHost_ACU: mocks.saveChat,
+  saveChatToHostCoalesced_ACU: mocks.saveChat,
+  openChatSaveCoalescing_ACU: vi.fn(),
+  closeChatSaveCoalescing_ACU: vi.fn(),
+  forceFlushChatSave_ACU: vi.fn(async () => {}),
   saveChatToHostStrict_ACU: mocks.saveChatStrict,
 }));
 
@@ -412,10 +416,11 @@ describe('manual catch-up provisional bridge 状态机（t4）', () => {
     });
     expect(finalizeReplayBeforeBoundary?.data?.sheet_a?.content).toEqual(provisionalFilled.content);
 
-    // 原 full 根恢复：checkpoint 回到楼层 6，且 selected sheet 的 perSheetCheckpoints 有 sheet_rebase。
+    // 原 full 根恢复：checkpoint 回到楼层 6，selected sheet 的 rebase 只写入事件集合。
     const originalTag = mocks.chat[6]?.TavernDB_ACU_IsolatedData?.[isolationKey];
     expect(originalTag?.storageFrame?.checkpoint?.kind).toBe('full');
-    const rebase = originalTag?.storageFrame?.perSheetCheckpoints?.sheet_a;
+    const rebase = originalTag?.storageFrame?.sheetTimelineEvents?.find((event: any) => event.checkpoint.sheetKey === 'sheet_a')?.checkpoint;
+    expect(originalTag?.storageFrame?.perSheetCheckpoints?.sheet_a).toBeUndefined();
     expect(rebase?.timeline?.kind).toBe('sheet_rebase');
     expect(rebase?.timeline?.afterSeq).toBe(0);
 
@@ -675,7 +680,7 @@ describe('manual catch-up provisional bridge 写入准入（t5）', () => {
       });
     expect(fullIndices).toEqual([6]);
     const originalTag = chat[6]?.TavernDB_ACU_IsolatedData?.[isolationKey];
-    expect(originalTag?.storageFrame?.perSheetCheckpoints?.sheet_a?.timeline?.kind).toBe('sheet_rebase');
+    expect(originalTag?.storageFrame?.sheetTimelineEvents?.find((event: any)=> event.checkpoint.sheetKey === 'sheet_a')?.checkpoint.timeline?.kind).toBe('sheet_rebase');
     expect(originalTag?.manualCatchUpProvisionalBridge).toBeUndefined();
   });
 
@@ -790,11 +795,10 @@ describe('manual catch-up provisional bridge 写入准入（t5）', () => {
     expect(establish.ok).toBe(true);
     if (!establish.ok) return;
 
-    // 模拟另一隔离键上下文发起第二次建立：仅切换运行时隔离键。
-    // 当前实现中「请求隔离键 !== 当前运行时隔离键」在前置校验（L419）即拒绝，
+    // 运行时隔离键保持不变，请求携带另一隔离键：
+    // 「请求隔离键 !== 当前运行时隔离键」在前置校验即拒绝，
     // 不会进入全局 bridge 冲突检测，因此不携带 provisional_bridge_conflict。
     const otherIsolationKey = 'other-isolation-key';
-    mocks.isolationKey = otherIsolationKey;
 
     const secondEstablish = await establishProvisionalBridge_ACU('run-bridge-scope-mismatch-2', ['sheet_a'], 0, 6, {
       selectedSheetBaselines: { sheet_a: { lastCompletedAiFloor: 0, headerOnly: true } },

@@ -1,3 +1,5 @@
+import { isTakeoverEnabled_ACU } from '../../shared/takeover-control';
+import { setTakeoverEnabled_ACU } from '../../service/settings/takeover-control-service';
 import {
   computed,
   onBeforeUnmount,
@@ -17,7 +19,7 @@ import {
   saveSettings_ACU,
   setZeroTkOccupyMode_ACU,
 } from "../../service/settings/settings-service";
-import { isVectorModeExplicitlySelected_ACU } from "../../service/fill-mode/fill-mode-gate";
+import { isVectorPipelineEnabledForCurrentChat_ACU } from "../../service/fill-mode/fill-mode-gate";
 import { getCurrentStorageMode } from "../../service/table/storage-mode";
 import { resolveTableHistoryStateFromChat_ACU } from "../../service/table/table-history";
 import { switchStorageMode } from "../../service/table/table-storage-strategy";
@@ -34,10 +36,10 @@ import { validateDDLTextAgainstHeaders_ACU } from "../../shared/ddl-utils";
 import {
   DEFAULT_CHAR_CARD_PROMPT_ACU,
   DEFAULT_CHAR_CARD_PROMPT_SQL_ACU,
-  DEFAULT_CHAR_CARD_PROMPT_STRICT_JSON_ACU,
-  DEFAULT_CHAR_CARD_PROMPT_SQL_STRICT_JSON_ACU,
 } from "../../shared/defaults-json.js";
 import { getAllLogs, subscribe, type LogEntry } from "../../shared/log-buffer";
+import { resolveLogErrorHint } from "./log-error-hints";
+import { formatErrorDetail } from "../copy/error-enum-labels";
 import { notifyNoticeSettingsChanged_ACU } from "../../shared/notice-hub";
 import type { StorageMode } from "../../shared/table-storage-provider";
 import {
@@ -624,8 +626,8 @@ function buildSqlTemplateHealthItem(
 }
 
 function buildVectorHealthItem(): DashboardHealthItem {
-  // 只有显式选择向量表格 / 交火模式时才需要向量服务；经典与 LLM 模式不提示。
-  const enabled = isVectorModeExplicitlySelected_ACU();
+  // 只有当前对话为向量表格 / 交火模式时才需要向量服务；经典与 LLM 模式不提示。
+  const enabled = isVectorPipelineEnabledForCurrentChat_ACU();
   if (!enabled) {
     return makeHealthItem({
       key: "vector",
@@ -692,48 +694,6 @@ function formatVectorConfigErrors(errors: string[]): string[] {
   });
 }
 
-function interpretLogEntry(entry: LogEntry): string {
-  const message = String(entry.message || "");
-  if (
-    /API未配置|API未就绪|API请求失败|自定义API的URL或模型未配置|TavernHelper\.generateRaw|未选择酒馆连接预设|无法找到ID为|没有配置API|没有选择预设|Chưa chọn preset kết nối SillyTavern|Không tìm thấy preset kết nối có ID|chưa cấu hình API|URL hoặc mô hình của API tùy chỉnh chưa được cấu hình/.test(
-      message,
-    )
-  ) {
-    return dashboardCopy.logs.apiIssue;
-  }
-  if (
-    /AI响应中未找到完整有效的 <tableEdit>|No recognizable table edit block|AI回复过短|解析或应用AI更新时出错/.test(
-      message,
-    )
-  ) {
-    return dashboardCopy.logs.outputFormatIssue;
-  }
-  if (
-    /Primary JSON parse failed|JSON sanitization pipeline failed|Sanitized JSON parse failed|Failed to parse command line|Skipping malformed/.test(
-      message,
-    )
-  ) {
-    return dashboardCopy.logs.commandParseIssue;
-  }
-  if (
-    /\[SQL Mode\] SQL 执行失败|no such table|no such column|UNIQUE constraint|\[SQL\] 表达式执行失败|\[ORM\]/.test(
-      message,
-    )
-  ) {
-    return dashboardCopy.logs.sqlIssue;
-  }
-  if (
-    /无法将更新后的数据库保存到聊天记录|Không thể lưu CSDL đã cập nhật vào lịch sử trò chuyện|saveChat|setChatMessages|Save failed|Save aborted|聊天记录为空|(?:Lịch sử trò chuyện|Bản ghi cuộc trò chuyện(?: hiện tại)?)(?: đang)? trống/.test(
-      message,
-    )
-  ) {
-    return dashboardCopy.logs.saveIssue;
-  }
-  return entry.level === "error"
-    ? dashboardCopy.logs.genericError
-    : dashboardCopy.logs.genericWarning;
-}
-
 function buildLogHealthItem(showDeveloperDiagnostics: boolean): DashboardHealthItem {
   const logs = getAllLogs();
   const errorEntries = logs.filter((entry) => entry.level === "error");
@@ -757,7 +717,7 @@ function buildLogHealthItem(showDeveloperDiagnostics: boolean): DashboardHealthI
     badge: dashboardCopy.logs.errorBadge(errorEntries.length),
     kind: "error",
     summary: dashboardCopy.logs.errorSummary(
-      interpretLogEntry(latest),
+      resolveLogErrorHint(latest).summary,
       errorEntries.length,
       warnCount,
       latest.tag,
@@ -908,6 +868,8 @@ export function useDashboardPage(): DashboardPageState {
   const basicToggles = computed<DashboardToggleItem[]>(() => {
     void dataRefreshTick.value;
     return [
+      { key: "takeoverEnabled", label: dashboardCopy.toggles.takeover.label,
+        description: dashboardCopy.toggles.takeover.description, value: isTakeoverEnabled_ACU() },
       {
         key: "autoUpdateEnabled",
         label: dashboardCopy.toggles.autoUpdate.label,
@@ -1061,7 +1023,10 @@ export function useDashboardPage(): DashboardPageState {
   }
 
   function setToggle(key: string, value: boolean): void {
-    if (key === "zeroTkOccupyModeDefault") {
+    if (key === "takeoverEnabled") {
+      try { setTakeoverEnabled_ACU(!!value); }
+      catch (error) { toast.error(error instanceof Error ? error.message : "Lưu công tắc tiếp quản thất bại"); }
+    } else if (key === "zeroTkOccupyModeDefault") {
       setZeroTkOccupyMode_ACU(!!value);
     } else if (key === "developerOptionsEnabled") {
       setDeveloperOptionsEnabled(!!value);
@@ -1121,7 +1086,7 @@ export function useDashboardPage(): DashboardPageState {
       }
       storageMode.value = previousMode;
       storageMessage.value = null;
-      toast.error("Chuyển chế độ lưu trữ thất bại, xem chi tiết trong nhật ký chạy");
+      toast.error(`Chuyển chế độ lưu trữ thất bại: ${formatErrorDetail(error)}`);
     } finally {
       await refresh();
     }

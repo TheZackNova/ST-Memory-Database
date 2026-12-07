@@ -54,6 +54,7 @@ import {
   sleep_ACU,
   injectTavernBridgeIntoTopWindow_ACU,
   tryReadBridgeFromTop_ACU,
+  readTavernSettingsNamespace_ACU,
   getTavernSettingsNamespace_ACU,
   getConfigStorage_ACU,
   configIdbGetCached_ACU,
@@ -65,7 +66,12 @@ import {
   tavernExtensionSettingsRoot_ACU,
   tavernSaveSettingsFn_ACU,
   _resetTavernStorageState_ACU,
+  persistTavernSettings_ACU,
+  getLoadedTavernSettingsWrittenAt_ACU,
+  TAVERN_SETTINGS_WRITTEN_AT_KEY_ACU,
 } from '../../../src/data/storage/tavern-storage';
+import { _resetSettingsSaveConfirm_ACU, noteSettingsWriteFailed_ACU } from '../../../src/data/storage/settings-save-confirm';
+
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -319,6 +325,49 @@ describe('initTavernSettingsBridge_ACU（插件模式）', () => {
   });
 });
 
+describe('配置缓存读取可靠性', () => {
+  it.each(['pending', 'open-failed', 'cursor-failed'] as const)('%s 不伪装为空存储或使用部分缓存', async scenario => {
+    vi.resetModules();
+    mockIsIndexedDbAvailable.mockReturnValue(true);
+    mockIsExtensionMode.mockReturnValue(false);
+    const storage = await import('../../../src/data/storage/tavern-storage');
+    try {
+      if (scenario === 'open-failed') {
+        mockTopLevelWindow.indexedDB = { open: () => { throw new Error('unavailable'); } };
+        await storage.ensureConfigIdbCacheLoaded_ACU();
+      } else if (scenario === 'cursor-failed') {
+        const cursorRequest: any = {};
+        const openRequest: any = {
+          result: { transaction: () => ({ objectStore: () => ({ openCursor: () => {
+            queueMicrotask(() => cursorRequest.onerror());
+            return cursorRequest;
+          } }) }) },
+        };
+        mockTopLevelWindow.indexedDB = { open: () => {
+          queueMicrotask(() => openRequest.onsuccess());
+          return openRequest;
+        } };
+        await storage.ensureConfigIdbCacheLoaded_ACU();
+      }
+      storage.configIdbCache_ACU.set('partial', 'partial-value');
+      const store = storage.getConfigStorage_ACU();
+      for (const key of ['missing', 'partial']) {
+        expect(() => store.getItem(key)).toThrow(expect.objectContaining({
+          code: 'CONFIG_STORAGE_READ_FAILED', reason: 'read_failed', key,
+        }));
+      }
+      mockTopLevelWindow[TAVERN_BRIDGE_GLOBAL_KEY_ACU] = {
+        extension_settings: { __userscripts: { [TAVERN_SETTINGS_NAMESPACE_ACU]: { known: 'verified' } } },
+      };
+      expect(storage.getConfigStorage_ACU().getItem('known')).toBe('verified');
+      expect(mockStorage.getItem).not.toHaveBeenCalled();
+    } finally {
+      mockIsIndexedDbAvailable.mockReturnValue(false);
+      storage._resetTavernStorageState_ACU();
+    }
+  });
+});
+
 describe('设置桥接的请求捕获边界', () => {
   it('只装配设置读写，不导出或查询宿主生成状态', async () => {
     const script = { type: '', textContent: '' };
@@ -333,5 +382,142 @@ describe('设置桥接的请求捕获边界', () => {
     expect(script.textContent).toContain('.saveSettingsDebounced =');
     expect(script.textContent).not.toContain('isGenerating');
     expect(mockTopLevelWindow[TAVERN_BRIDGE_INJECTED_FLAG_ACU]).toBe(true);
+  });
+});
+
+describe('设置写入标记', () => {
+  it('首次写入前捕获宿主加载的标记，之后每次写入单调刷新命名空间标记', () => {
+    _resetTavernStorageState_ACU();
+    const save = vi.fn();
+    const ns: any = { [TAVERN_SETTINGS_WRITTEN_AT_KEY_ACU]: 100 };
+    mockTopLevelWindow[TAVERN_BRIDGE_GLOBAL_KEY_ACU] = {
+      extension_settings: { __userscripts: { [TAVERN_SETTINGS_NAMESPACE_ACU]: ns } },
+      saveSettingsDebounced: save,
+    };
+    try {
+      expect(getLoadedTavernSettingsWrittenAt_ACU()).toBe(100);
+      persistTavernSettings_ACU();
+      expect(save).toHaveBeenCalledOnce();
+      const first = ns[TAVERN_SETTINGS_WRITTEN_AT_KEY_ACU];
+      expect(first).toBeGreaterThan(100);
+      persistTavernSettings_ACU();
+      expect(ns[TAVERN_SETTINGS_WRITTEN_AT_KEY_ACU]).toBeGreaterThan(first);
+      expect(getLoadedTavernSettingsWrittenAt_ACU()).toBe(100);
+    } finally {
+      _resetTavernStorageState_ACU();
+    }
+  });
+
+  it('酒馆设置不可用时宿主标记为 null', () => {
+    _resetTavernStorageState_ACU();
+    expect(getLoadedTavernSettingsWrittenAt_ACU()).toBeNull();
+  });
+});
+
+describe('setItemIfChanged 写回收敛', () => {
+  let save: ReturnType<typeof vi.fn>;
+  let ns: any;
+  beforeEach(() => {
+    _resetTavernStorageState_ACU();
+    _resetSettingsSaveConfirm_ACU();
+    save = vi.fn();
+    ns = { same_key: 'v1' };
+    mockTopLevelWindow[TAVERN_BRIDGE_GLOBAL_KEY_ACU] = {
+      extension_settings: { __userscripts: { [TAVERN_SETTINGS_NAMESPACE_ACU]: ns } },
+      saveSettingsDebounced: save,
+    };
+  });
+  afterEach(() => {
+    _resetTavernStorageState_ACU();
+    _resetSettingsSaveConfirm_ACU();
+  });
+
+  it('内容未变且没有未落盘写入时跳过，不请求宿主保存', () => {
+    expect(getConfigStorage_ACU().setItemIfChanged('same_key', 'v1')).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('内容变化时写入并请求一次宿主保存', () => {
+    expect(getConfigStorage_ACU().setItemIfChanged('same_key', 'v2')).toBe(true);
+    expect(ns.same_key).toBe('v2');
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it('宿主命名空间缺少该键时写入，不以本地镜像代替宿主', () => {
+    configIdbCache_ACU.set('mirror_only', 'v1');
+    expect(getConfigStorage_ACU().setItemIfChanged('mirror_only', 'v1')).toBe(true);
+    expect(ns.mirror_only).toBe('v1');
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it('已有未落盘写入时内容相同也重新写入，保证重试能落盘', () => {
+    noteSettingsWriteFailed_ACU();
+    expect(getConfigStorage_ACU().setItemIfChanged('same_key', 'v1')).toBe(true);
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it('keys 合并宿主命名空间与已加载镜像，排除已删除键', () => {
+    configIdbCache_ACU.set('mirror_only', 'v1');
+    configIdbCache_ACU.set('gone', 'v1');
+    configIdbDeletedKeys_ACU.add('gone');
+    const keys = getConfigStorage_ACU().keys();
+    expect(keys).toEqual(expect.arrayContaining(['same_key', 'mirror_only']));
+    expect(keys).not.toContain('gone');
+  });
+});
+
+describe('#88 读路径不修改宿主对象', () => {
+  beforeEach(() => {
+    mockStorage.getItem.mockReturnValue(null);
+    _resetTavernStorageState_ACU();
+    _resetSettingsSaveConfirm_ACU();
+  });
+  afterEach(() => {
+    _resetTavernStorageState_ACU();
+    _resetSettingsSaveConfirm_ACU();
+  });
+
+  it('宿主根对象无 __userscripts 时，只读访问不挂 __userscripts 且宿主保存调用 0 次', () => {
+    _resetTavernStorageState_ACU();
+    const save = vi.fn();
+    const root: Record<string, any> = {};
+    mockTopLevelWindow[TAVERN_BRIDGE_GLOBAL_KEY_ACU] = {
+      extension_settings: root,
+      saveSettingsDebounced: save,
+    };
+
+    expect(readTavernSettingsNamespace_ACU()).toBeNull();
+    expect(getLoadedTavernSettingsWrittenAt_ACU()).toBe(0);
+    const store = getConfigStorage_ACU();
+    expect(store._isTavern).toBe(true);
+    expect(store.getItem('ACU_GLOBAL_META')).toBeNull();
+    expect(store.keys()).toEqual([]);
+    store.removeItem('ACU_GLOBAL_META');
+
+    expect('__userscripts' in root).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('宿主根对象有空 __userscripts 时，只读访问不创建插件命名空间，真正写入时才创建', () => {
+    _resetTavernStorageState_ACU();
+    const save = vi.fn();
+    const root: Record<string, any> = { __userscripts: {} };
+    mockTopLevelWindow[TAVERN_BRIDGE_GLOBAL_KEY_ACU] = {
+      extension_settings: root,
+      saveSettingsDebounced: save,
+    };
+
+    expect(readTavernSettingsNamespace_ACU()).toBeNull();
+    const store = getConfigStorage_ACU();
+    expect(store._isTavern).toBe(true);
+    expect(store.getItem('ACU_GLOBAL_META')).toBeNull();
+    expect(store.keys()).toEqual([]);
+    expect(TAVERN_SETTINGS_NAMESPACE_ACU in root.__userscripts).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+
+    store.setItem('ACU_GLOBAL_META', '{"version":1}');
+    expect(root.__userscripts[TAVERN_SETTINGS_NAMESPACE_ACU]).toBeDefined();
+    expect(root.__userscripts[TAVERN_SETTINGS_NAMESPACE_ACU].ACU_GLOBAL_META).toBe('{"version":1}');
+    expect(save).toHaveBeenCalledTimes(1);
   });
 });

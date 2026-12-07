@@ -18,7 +18,6 @@ function createSettings() {
     autoUpdateTokenThreshold: 500,
     tableMaxRetries: 3,
     tableEditLastPairOnly: true,
-    strictJsonTableFillEnabled: false,
     tableContextExtractTags: '',
     tableContextExtractRules: [],
     tableContextExcludeTags: '',
@@ -104,11 +103,12 @@ describe('DeveloperPage', () => {
     const page = document.querySelector('.acu-v2-developer-page');
     expect(page).not.toBeNull();
     const text = page!.textContent || '';
-    expect(text).toContain('Trường gated dành cho nhà phát triển');
+    expect(text).toContain('Công tắc dành cho nhà phát triển');
     expect(text).toContain('Tham số thực thi điền bảng');
-    expect(text).toContain('Tùy chọn nâng cao điền bảng');
-    expect(text).toContain('Lối vào UI cũ');
-    expect(text).toContain('Phản hồi điền bảng JSON nghiêm ngặt');
+    expect(text).not.toContain('Tùy chọn nâng cao điền bảng');
+    expect(text).toContain('Lối vào dự phòng trong menu tiện ích');
+    expect(text).not.toContain('Phản hồi điền bảng JSON nghiêm ngặt');
+    expect(document.querySelector('button[data-acu-toggle-key="strictJsonTableFillEnabled"]')).toBeNull();
     expect(text).not.toContain('Điền bảng bằng gọi công cụ');
     expect(text).toContain('Số nhóm cập nhật đồng thời tối đa');
 
@@ -146,24 +146,6 @@ describe('DeveloperPage', () => {
     expect(nextPersisted?.devOptions?.legacyUiMenuVisible).toBe(false);
     expect(legacyContainer.style.display).toBe('none');
     expect(legacyContainer.getAttribute('tabindex')).toBe('-1');
-
-    mount.__resetAcuV2MountForTests();
-  });
-
-  it('严格 JSON 填表响应仅在高级选项中显示，切换后保存设置', async () => {
-    const { mount, settings, saveSettings } = await mountDeveloperPage();
-
-    const toggle = document.querySelector<HTMLButtonElement>(
-      'button[data-acu-toggle-key="strictJsonTableFillEnabled"]',
-    );
-    expect(toggle).not.toBeNull();
-    expect(toggle!.getAttribute('aria-checked')).toBe('false');
-
-    toggle!.click();
-    await Promise.resolve();
-
-    expect(settings.strictJsonTableFillEnabled).toBe(true);
-    expect(saveSettings).toHaveBeenCalledTimes(1);
 
     mount.__resetAcuV2MountForTests();
   });

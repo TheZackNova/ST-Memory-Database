@@ -23,7 +23,7 @@
         @click="$emit('select', task.id)"
       >
         <span class="acu-v2-plot-tasks__name">{{ task.name }}</span>
-        <span class="acu-v2-plot-tasks__stage" title="Số giai đoạn — cùng giai đoạn chạy song song, khác giai đoạn chạy tuần tự">Giai đoạn  {{ task.stage }}</span>
+        <span class="acu-v2-plot-tasks__stage" title="Số giai đoạn — cùng số giai đoạn thì chạy đồng thời, số giai đoạn nhỏ chạy xong mới tới số lớn.">Giai đoạn {{ task.stage }}</span>
         <span class="acu-v2-plot-tasks__seg-count">{{ task.promptGroup.length }} đoạn</span>
         <span v-if="!task.enabled" class="acu-v2-plot-tasks__disabled-label">Đã tắt</span>
       </button>

@@ -404,7 +404,7 @@ describe('usePlotWorldbookAgentControl', () => {
 
     expect(mockWriteControl).toHaveBeenCalledWith({ mode: 'agent', enabled: true });
     expect(mockTakeover).toHaveBeenCalledTimes(1);
-    expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining('snapshot_state_write_failed'), { muteable: false });
+    expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining('Ghi trạng thái ảnh chụp tiếp quản vào sổ thế giới thất bại'), { muteable: false });
     expect(toast.info).not.toHaveBeenCalledWith('Sổ thế giới của Agent đã chuyển sang chế độ tiếp quản.', { muteable: false });
   });
 
@@ -609,7 +609,7 @@ describe('usePlotWorldbookAgentControl', () => {
 
     expect(mockReadControl).toHaveBeenCalledTimes(2);
     expect(c.maxSkillifyConcurrency.value).toBe(4);
-    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('scope_state_write_unconfirmed'), { muteable: false });
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Trạng thái phạm vi sau khi ghi không qua xác nhận đọc lại'), { muteable: false });
   });
 
 

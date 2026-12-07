@@ -1006,7 +1006,7 @@ describe('useVisualizerAssistant', () => {
           sheetKey: 'sheet_a',
           beforeRowCount: 3,
           afterRowCount: 1,
-          message: 'row_id 集合缩减',
+          message: 'Tập row_id bị thu hẹp',
         }],
       },
     }));

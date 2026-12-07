@@ -1,3 +1,4 @@
+import { captureTakeoverLease_ACU } from '../../../shared/takeover-control';
 /**
  * service/ai/prompt-builder/prompt-api-call.ts
  * AI API 调用 — prompt 组装 + API 调用 + 流式/非流式响应处理
@@ -7,21 +8,22 @@ import { currentAbortController_ACU, trackAbortController_ACU, untrackAbortContr
 import { getApiConfigByPreset_ACU, buildCustomApiRequestBody_ACU, requireResolvedApiPreset_ACU } from '../api-call';
 import { currentJsonTableData_ACU, settings_ACU } from '../../runtime/state-manager';
 import { getPersonaDescription_ACU, getCharDescription_ACU } from '../../../data/gateways/host-state-gateway';
-import { isGenerateRawAvailable_ACU, generateRaw_ACU, sendConnectionManagerRequest_ACU, triggerSlash_ACU, getConnectionManagerProfiles_ACU, getHostRequestHeaders_ACU } from '../../../data/gateways/ai-gateway';
+import { isGenerateRawAvailable_ACU, generateRaw_ACU, sendConnectionManagerRequest_ACU, triggerSlash_ACU, triggerSlashBypassTakeover_ACU, getConnectionManagerProfiles_ACU, getHostRequestHeaders_ACU } from '../../../data/gateways/ai-gateway';
 import { logDebug_ACU, logError_ACU, logWarn_ACU, normalizeExcludeRules_ACU } from '../../../shared/utils';
 import { applyExcludeRulesToText_ACU, getLatestAIMessageContent_ACU, getPlotFromHistory_ACU, parseIfBlocksInContent_ACU, parseRandomTags_ACU, replaceRandomVariables_ACU } from '../../runtime/helpers-remaining';
 import { replaceDbSqlVariables, withSqlTemplateReadContext_ACU } from '../../runtime/template-vars/sql-query-var';
-import { DEFAULT_CHAR_CARD_PROMPT_STRICT_JSON_ACU, DEFAULT_CHAR_CARD_PROMPT_SQL_STRICT_JSON_ACU } from '../../../shared/defaults-json.js';
 import { isSqliteMode } from '../../table/storage-mode';
-import { buildStrictJsonTableFillResponseFormatForData_ACU, cloneStrictPromptSegments_ACU } from './strict-json-table-fill';
 import { preserveNativeToolPostProcessing_ACU, callMainApiChatCompletionText_ACU } from '../api-call';
 import { isConnectionProfileChatCompletion_ACU, isMainApiChatCompletionAvailable_ACU, readMainApiChatCompletionRouting_ACU, sendMainApiChatCompletionRequest_ACU, sendProfileChatCompletionRequest_ACU } from '../../../data/gateways/ai-gateway';
 import { sendCustomApiRequest_ACU } from '../custom-api-transport';
+import { presetContextToolArgs_ACU } from '../../../data/gateways/context-tool-transport';
 import { withApiRequestTimeout_ACU } from '../api-request-timeout';
 import { chatTurnFromJson_ACU, readFetchChatTurn_ACU, type AiChatTurn_ACU } from '../native-tool';
 import { adaptTableFillPromptSegmentsToToolMode_ACU, buildTableFillNativeTools_ACU, resolveTableFillToolTurn_ACU } from './table-fill-tools';
 import { isNativeToolChannelAvailable_ACU } from '../agent-tool-mode';
 import { logAutoFillStage_ACU, logAutoFillSkip_ACU } from '../../../shared/trigger-diagnostics';
+import { withTableFillRetryHistory_ACU } from './table-fill-retry';
+import { getAbortReason_ACU, runWithAbortSignal_ACU, throwIfAborted_ACU } from '../../../shared/abort-signal';
 
 
 /**
@@ -32,7 +34,7 @@ import { logAutoFillStage_ACU, logAutoFillSkip_ACU } from '../../../shared/trigg
 export class RetryableAiResponseError_ACU extends Error {
   readonly code = 'empty_or_invalid_api_response';
 
-  constructor(message = 'Định dạng phản hồi API không đúng hoặc nội dung rỗng.') {
+  constructor(message = 'Định dạng phản hồi API không đúng hoặc nội dung rỗng.', readonly rawResponse = '') {
     super(message);
     this.name = 'RetryableAiResponseError';
   }
@@ -47,90 +49,38 @@ export class RetryableAiResponseError_ACU extends Error {
     return 'user';
   }
 
-  const STRICT_JSON_PROMPT_LEGACY_TOKEN_DENYLIST_ACU = [
-    'insertRow',
-    'updateRow',
-    'deleteRow',
-    'tableId',
-    'rowIndex',
-  ];
-
-  function warnIfStrictJsonPromptPolluted_ACU(messages: Array<{ role: string; content: string }>) {
-    const hits = new Set<string>();
-    messages.forEach((message) => {
-      const content = String(message?.content || '');
-      STRICT_JSON_PROMPT_LEGACY_TOKEN_DENYLIST_ACU.forEach((token) => {
-        if (content.includes(token)) hits.add(token);
-      });
-    });
-    if (hits.size > 0) {
-      logWarn_ACU(`[严格JSON填表] strict prompt 中检测到 legacy 协议关键词污染：${Array.from(hits).join(', ')}`);
-    }
+  export interface RenderTableFillMessagesInput_ACU {
+    sourcePromptSegments: Array<{ role: string; content: string }>;
+    sqliteMode: boolean;
+    tableFillToolOptIn: boolean;
+    chatSnapshot?: any;
+    tableData?: any;
+    sqlReadContext?: any;
+    tableFillRetryHistory?: any;
+    assertCurrent?: () => void;
+    abortSignal: AbortSignal;
   }
 
-  export async function callCustomOpenAI_ACU(dynamicContent: any, abortController: AbortController | null = null, options: any = null) {
-    const localAbortController = abortController || new AbortController();
-    _set_currentAbortController_ACU(localAbortController);
-    trackAbortController_ACU(localAbortController);
-    const abortSignal = localAbortController.signal;
-    const skipProfileSwitch = !!options?.skipProfileSwitch;
-    const forceDirectApi = !!options?.forceDirectApi;
-
-    try {
-    options?.assertCurrent?.();
-    if (options?.isolatedSnapshot && (!forceDirectApi || !skipProfileSwitch)) {
-        throw new Error('Điền bảng cô lập phải dùng API độc lập của cơ sở dữ liệu, cấm chuyển preset của host.');
-    }
-    const readPresetName = () => String(options?.tableApiPreset !== undefined
-        ? String(options.tableApiPreset)
-        : (settings_ACU.tableApiPreset || '')).trim();
-    const readChannel = (name: string): ReturnType<typeof getApiConfigByPreset_ACU> => {
-        const channel = options?.isolatedSnapshot && options?.apiPresetSnapshot
-            ? structuredClone(options.apiPresetSnapshot)
-            : getApiConfigByPreset_ACU(name);
-        requireResolvedApiPreset_ACU(name, channel);
-        if (options?.isolatedSnapshot && (channel.apiMode !== 'custom'
-            || !channel.apiConfig.url || !channel.apiConfig.model)) {
-            throw new Error('Điền bảng cô lập thiếu cấu hình API độc lập của cơ sở dữ liệu, cấm quay lại tạo bằng host.');
-        }
-        return channel;
-    };
-    // 先用于提示词协议适配；普通请求在异步准备完成后重新读取。
-    const initialPresetName = readPresetName();
-    const initialChannel = readChannel(initialPresetName);
-    const strictJsonFillEnabled = settings_ACU.strictJsonTableFillEnabled === true;
-    const sqliteMode = isSqliteMode();
-    const charCardPromptSetting = strictJsonFillEnabled
-        ? (sqliteMode
-            ? cloneStrictPromptSegments_ACU(settings_ACU.strictJsonSqlCharCardPrompt, DEFAULT_CHAR_CARD_PROMPT_SQL_STRICT_JSON_ACU)
-            : cloneStrictPromptSegments_ACU(settings_ACU.strictJsonCharCardPrompt, DEFAULT_CHAR_CARD_PROMPT_STRICT_JSON_ACU))
-        : settings_ACU.charCardPrompt;
-
-    let promptSegments = [];
-    if (Array.isArray(charCardPromptSetting)) {
-        promptSegments = charCardPromptSetting;
-    } else if (typeof charCardPromptSetting === 'string') {
-        promptSegments = [{ role: 'USER', content: charCardPromptSetting }];
-    }
-
-    // 填表原生工具默认关闭：部分渠道只要请求体出现 tools 字段就直接报错而不降级，需用户显式开启。
-    const tableFillToolOptIn = settings_ACU.tableFillNativeToolEnabled === true;
-    // 判定本次请求实际能否携带填表原生工具：Text Completion 连接与 generateRaw 回退取不回 tool_calls。
-    const canUseTools = (channel: ReturnType<typeof getApiConfigByPreset_ACU>) =>
-        !strictJsonFillEnabled && tableFillToolOptIn && isNativeToolChannelAvailable_ACU(channel, forceDirectApi);
-    const initialToolChannelAvailable = canUseTools(initialChannel);
-    const sourcePromptSegments = promptSegments;
-    const renderMessages = async (toolChannelAvailable: boolean) => {
+  /**
+   * 填表提示词消息渲染（自 callCustomOpenAI_ACU 内部闭包 renderMessages 提取，行为保持一致）。
+   * 纯渲染组装：占位符替换（$0/$1/$4/$6/$8/$9/$U/$C）、{{表名}} 世界书解析、
+   * EJS 模板、随机标签/变量、SQL 变量与 <if> 块、重试历史注入。
+   * 不发请求、不进入 callCustomOpenAI_ACU 的接管/中止控制器等全局副作用；
+   * settings_ACU / currentJsonTableData_ACU 沿用原闭包语义直读。
+   * callCustomOpenAI_ACU 与只读预览（service/preview）共用此函数。
+   */
+  export async function renderTableFillMessages_ACU(
+    dynamicContent: any,
+    toolChannelAvailable: boolean,
+    input: RenderTableFillMessagesInput_ACU,
+  ) {
     const messages: Array<{ role: string; content: string }> = [];
-    let promptSegments = sourcePromptSegments;
-    if (!strictJsonFillEnabled) {
-        // 默认主段按本次是否真的携带工具对齐：带工具用工具版默认，不带工具用正文 <tableEdit> 格式默认。
-        promptSegments = adaptTableFillPromptSegmentsToToolMode_ACU(promptSegments, sqliteMode, toolChannelAvailable);
-        if (!toolChannelAvailable) {
-            logDebug_ACU(tableFillToolOptIn
-                ? '[填表] 当前通道无法携带原生工具，降级使用正文 <tableEdit> 格式提示词。'
-                : '[填表] 填表工具调用未开启，使用正文 <tableEdit> 格式提示词。');
-        }
+    // 默认主段按本次是否真的携带工具对齐：带工具用工具版默认，不带工具用正文 <tableEdit> 格式默认。
+    const promptSegments = adaptTableFillPromptSegmentsToToolMode_ACU(input.sourcePromptSegments, input.sqliteMode, toolChannelAvailable);
+    if (!toolChannelAvailable) {
+        logDebug_ACU(input.tableFillToolOptIn
+            ? '[填表] 当前通道无法携带原生工具，降级使用正文 <tableEdit> 格式提示词。'
+            : '[填表] 填表工具调用未开启，使用正文 <tableEdit> 格式提示词。');
     }
 
     let userInfoContent_Table = '';
@@ -151,7 +101,7 @@ export class RetryableAiResponseError_ACU extends Error {
       charInfoContent_Table = '';
     }
 
-    const lastPlotContent = getPlotFromHistory_ACU({}, options?.chatSnapshot);
+    const lastPlotContent = getPlotFromHistory_ACU({}, input.chatSnapshot);
     logDebug_ACU('[填表] $6 上轮规划数据:', lastPlotContent ? `长度=${lastPlotContent.length}` : '(空)');
 
     const tableExcludeTags = (settings_ACU.tableContextExcludeTags || '').trim();
@@ -162,16 +112,23 @@ export class RetryableAiResponseError_ACU extends Error {
         return applyExcludeRulesToText_ACU(text, { excludeRules: tableExcludeRules, excludeTags: tableExcludeTags });
     };
 
+    const placeholderMap: Record<string, string> = {
+        '$0': filterTableInjectedContent(dynamicContent.tableDataText, '$0'),
+        '$1': filterTableInjectedContent(dynamicContent.messagesText, '$1'),
+        '$4': filterTableInjectedContent(dynamicContent.worldbookContent, '$4'),
+        '$6': filterTableInjectedContent(lastPlotContent || '', '$6'),
+        '$8': filterTableInjectedContent(dynamicContent.manualExtraHint || '', '$8'),
+        '$9': filterTableInjectedContent(dynamicContent.worldbookDatabaseExcludedContent || '', '$9'),
+        '$U': filterTableInjectedContent(userInfoContent_Table, '$U'),
+        '$C': filterTableInjectedContent(charInfoContent_Table, '$C'),
+    };
+
     for (const segment of promptSegments) {
-        let finalContent = segment.content;
-        finalContent = finalContent.replace('$0', filterTableInjectedContent(dynamicContent.tableDataText, '$0'));
-        finalContent = finalContent.replace('$1', filterTableInjectedContent(dynamicContent.messagesText, '$1'));
-        finalContent = finalContent.replace('$4', filterTableInjectedContent(dynamicContent.worldbookContent, '$4'));
-        finalContent = finalContent.replace(/\$6/g, filterTableInjectedContent(lastPlotContent || '', '$6'));
-        finalContent = finalContent.replace('$8', filterTableInjectedContent(dynamicContent.manualExtraHint || '', '$8'));
-        finalContent = finalContent.replace(/\$9/g, filterTableInjectedContent(dynamicContent.worldbookDatabaseExcludedContent || '', '$9'));
-        finalContent = finalContent.replace(/\$U/g, filterTableInjectedContent(userInfoContent_Table, '$U'));
-        finalContent = finalContent.replace(/\$C/g, filterTableInjectedContent(charInfoContent_Table, '$C'));
+        // 单遍回调替换：避免 $1 正文中的 $4/$6/$800 被二次展开，并避免 $&/$'/$` 等特殊替换符污染。
+        let finalContent = segment.content.replace(
+            /\$(?:([014689])(?!\d)|([UC]))/g,
+            (match: string) => placeholderMap[match] ?? match,
+        );
 
         if (typeof dynamicContent?.resolveTableWorldbookContent === 'function') {
           const tableTokens: Array<{ raw: string; tableName: string }> = [];
@@ -196,39 +153,120 @@ export class RetryableAiResponseError_ACU extends Error {
 
         if (typeof (globalThis as any).EjsTemplate?.evalTemplate === 'function') {
           try {
-            finalContent = await (globalThis as any).EjsTemplate.evalTemplate(finalContent);
+            // 插件未必支持物理取消；只停止本轮等待，迟到结果不得继续组装或发送请求。
+            finalContent = await runWithAbortSignal_ACU(input.abortSignal, () =>
+              (globalThis as any).EjsTemplate.evalTemplate(finalContent));
             logDebug_ACU('[填表] 已通过 st-prompt-template 处理提示词');
           } catch (e) {
+            throwIfAborted_ACU(input.abortSignal);
+            if ((e as { name?: string })?.name === 'AbortError') throw e;
             logWarn_ACU('[填表] st-prompt-template 处理失败，使用原始内容:', e);
           }
         }
 
+        throwIfAborted_ACU(input.abortSignal);
         finalContent = parseRandomTags_ACU(finalContent);
         finalContent = replaceRandomVariables_ACU(finalContent);
 
         // [P4] {[db...]}/{[sql...]} 值替换（SQLite 模式下，在 <if> 之前执行）
-        finalContent = withSqlTemplateReadContext_ACU(options?.sqlReadContext, () => {
+        finalContent = withSqlTemplateReadContext_ACU(input.sqlReadContext, () => {
           let content = replaceDbSqlVariables(finalContent);
           if (settings_ACU.promptTemplateSettings?.enabled !== false) {
             // 条件与本次填表快照一致；SQL 变量和 if 必须共享同一同步作用域。
             const conditionalSeedContent = typeof dynamicContent?.conditionalSeedContent === 'string'
               ? dynamicContent.conditionalSeedContent
-              : getLatestAIMessageContent_ACU(options?.chatSnapshot);
+              : getLatestAIMessageContent_ACU(input.chatSnapshot);
             content = parseIfBlocksInContent_ACU(content, {
               seedContent: conditionalSeedContent,
-              allTablesJson: options?.tableData ?? currentJsonTableData_ACU,
+              allTablesJson: input.tableData ?? currentJsonTableData_ACU,
               plotContent: lastPlotContent || ''
             }, 0);
           }
           return content;
         });
         
-        options?.assertCurrent?.();
+        input.assertCurrent?.();
         messages.push({ role: normalizeRoleForApi_ACU(segment.role), content: finalContent });
     }
-    return messages;
-    };
+    return withTableFillRetryHistory_ACU(messages, input.tableFillRetryHistory, {
+        sqlite: input.sqliteMode,
+        tools: toolChannelAvailable,
+    });
+  }
 
+  export async function callCustomOpenAI_ACU(dynamicContent: any, abortController: AbortController | null = null, options: any = null) {
+    const takeoverLease = captureTakeoverLease_ACU();
+    takeoverLease.assertActive();
+    const localAbortController = abortController || new AbortController();
+    const pauseRequest = () => localAbortController.abort();
+    takeoverLease.signal.addEventListener('abort', pauseRequest, { once: true });
+    _set_currentAbortController_ACU(localAbortController);
+    trackAbortController_ACU(localAbortController);
+    const abortSignal = localAbortController.signal;
+    const skipProfileSwitch = !!options?.skipProfileSwitch;
+    const forceDirectApi = !!options?.forceDirectApi;
+
+    try {
+    throwIfAborted_ACU(abortSignal);
+    options?.assertCurrent?.();
+    if (options?.isolatedSnapshot && (!forceDirectApi || !skipProfileSwitch)) {
+        throw new Error('Điền bảng cô lập phải dùng API độc lập của cơ sở dữ liệu, cấm chuyển preset của host.');
+    }
+    const readPresetName = () => String(options?.tableApiPreset !== undefined
+        ? String(options.tableApiPreset)
+        : (settings_ACU.tableApiPreset || '')).trim();
+    const readChannel = (name: string): ReturnType<typeof getApiConfigByPreset_ACU> => {
+        const channel = options?.isolatedSnapshot && options?.apiPresetSnapshot
+            ? structuredClone(options.apiPresetSnapshot)
+            : getApiConfigByPreset_ACU(name);
+        requireResolvedApiPreset_ACU(name, channel);
+        if (options?.isolatedSnapshot && (channel.apiMode !== 'custom'
+            || !channel.apiConfig.url || !channel.apiConfig.model)) {
+            throw new Error('Điền bảng cô lập thiếu cấu hình API độc lập của cơ sở dữ liệu, cấm quay lại tạo bằng host.');
+        }
+        // 隔离填表不得走宿主主 API；残留的 url/model 不能让 useMainApi 预设被当作独立 API。
+        if (options?.isolatedSnapshot && channel.apiConfig.useMainApi) {
+            throw new Error('Preset API này bật API chính, không thể dùng cho điền bảng cô lập.');
+        }
+        return channel;
+    };
+    // 先用于提示词协议适配；普通请求在异步准备完成后重新读取。
+    const initialPresetName = readPresetName();
+    const initialChannel = readChannel(initialPresetName);
+    const sqliteMode = isSqliteMode();
+    const charCardPromptSetting = settings_ACU.charCardPrompt;
+
+    let promptSegments = [];
+    if (Array.isArray(charCardPromptSetting)) {
+        promptSegments = charCardPromptSetting;
+    } else if (typeof charCardPromptSetting === 'string') {
+        promptSegments = [{ role: 'USER', content: charCardPromptSetting }];
+    }
+
+    // 填表原生工具默认关闭：部分渠道只要请求体出现 tools 字段就直接报错而不降级，需用户显式开启。
+    const tableFillToolOptIn = settings_ACU.tableFillNativeToolEnabled === true;
+    // 判定本次请求实际能否携带填表原生工具：Text Completion 连接与 generateRaw 回退取不回 tool_calls。
+    const canUseTools = (channel: ReturnType<typeof getApiConfigByPreset_ACU>) =>
+        tableFillToolOptIn && isNativeToolChannelAvailable_ACU(channel);
+    const initialToolChannelAvailable = canUseTools(initialChannel);
+    const sourcePromptSegments = promptSegments;
+    // 提取为 renderTableFillMessages_ACU 后的薄委托：闭包捕获全部参数化传入，
+    // 渲染行为与提取前完全一致（含 settings_ACU/currentJsonTableData_ACU 的直读语义）。
+    const renderMessages = (toolChannelAvailable: boolean) => renderTableFillMessages_ACU(
+        dynamicContent,
+        toolChannelAvailable,
+        {
+            sourcePromptSegments,
+            sqliteMode,
+            tableFillToolOptIn,
+            chatSnapshot: options?.chatSnapshot,
+            tableData: options?.tableData,
+            sqlReadContext: options?.sqlReadContext,
+            tableFillRetryHistory: options?.tableFillRetryHistory,
+            assertCurrent: options?.assertCurrent,
+            abortSignal,
+        },
+    );
     let messages = await renderMessages(initialToolChannelAvailable);
     options?.assertCurrent?.();
     let effectiveTableApiPreset = options?.isolatedSnapshot ? initialPresetName : readPresetName();
@@ -253,38 +291,19 @@ export class RetryableAiResponseError_ACU extends Error {
     const effectiveTavernProfile = apiPresetConfig.tavernProfile;
     const streaming = options?.streaming ?? (settings_ACU.streamingEnabled || false);
 
-    if (strictJsonFillEnabled) {
-        warnIfStrictJsonPromptPolluted_ACU(messages);
-    }
-
-    // 严格 JSON 填表：构建 json_schema response_format，让支持 structured outputs 的后端
-    // 在协议层强制输出结构，而不是只靠提示词软约束。
-    // 仅自定义 chat-completions 直连路径能携带（经 custom_include_body 合并进上游请求体）；
-    // tavern 连接预设与主 API（generateRaw）无请求体扩展通道，维持提示词约束。
-    // 后端不支持 response_format 时，用户可在 excludeBodyParams 中填 response_format 剔除。
-    let strictJsonResponseFormat: Record<string, any> | undefined;
-    if (strictJsonFillEnabled) {
-        try {
-            strictJsonResponseFormat = buildStrictJsonTableFillResponseFormatForData_ACU(
-                sqliteMode,
-                options?.tableData,
-                options?.targetSheetKeys,
-            ).responseFormat;
-        } catch (error) {
-            // schema 构建失败不阻断填表：回退到纯提示词约束。
-            logWarn_ACU('[严格JSON填表] response_format schema 构建失败，本次请求不附加：', error);
-        }
-    }
-    // 正文提取模式挂填表原生工具；严格 JSON 模式已有 response_format 约束，不叠加工具。
     // 自定义直连、Chat Completion 酒馆连接与 Chat Completion 主连接都挂工具；其余通道已降级为正文格式提示词。
-    const tableFillTools = (strictJsonFillEnabled || !tableFillToolChannelAvailable) ? [] : buildTableFillNativeTools_ACU(sqliteMode);
+    const tableFillTools = !tableFillToolChannelAvailable ? [] : buildTableFillNativeTools_ACU(sqliteMode);
     const finalizeTableFillTurn = (turn: AiChatTurn_ACU): string => {
+        // 回灌可读的原回复和工具参数，不生成未配对的原生工具历史。
+        const rawResponse = [turn.content, ...turn.toolCalls.map(call => `${call.name}(${call.arguments})`)]
+            .filter(Boolean).join('\n');
+        options?.onTableFillResponse?.(rawResponse);
         const resolved = resolveTableFillToolTurn_ACU(turn, sqliteMode);
         // 项目未开启 strictNullChecks 时布尔判别联合不收窄，显式取 error 分支。
-        if (!resolved.ok) throw new RetryableAiResponseError_ACU((resolved as { ok: false; error: string }).error);
+        if (!resolved.ok) throw new RetryableAiResponseError_ACU((resolved as { ok: false; error: string }).error, rawResponse);
         if (resolved.viaTool) options?.onTableFillToolSubmitted?.();
         const text = resolved.text.trim();
-        if (!text) throw new RetryableAiResponseError_ACU();
+        if (!text) throw new RetryableAiResponseError_ACU(undefined, rawResponse);
         return text;
     };
 
@@ -298,9 +317,6 @@ export class RetryableAiResponseError_ACU extends Error {
 
         return await withApiRequestTimeout_ACU(effectiveApiConfig, abortSignal, async (abortSignal) => {
         if (effectiveApiMode === 'tavern') {
-        if (strictJsonResponseFormat) {
-            logDebug_ACU('[严格JSON填表] 酒馆连接预设路径无请求体扩展通道，response_format 未附加，仅靠提示词约束。');
-        }
         const profileId = effectiveTavernProfile;
         if (!profileId) {
             throw new Error('未选择酒馆连接预设。');
@@ -357,11 +373,11 @@ export class RetryableAiResponseError_ACU extends Error {
                 const rawPostProcessing = String(targetProfile['prompt-post-processing'] ?? '');
                 const toolPostProcessing = preserveNativeToolPostProcessing_ACU(rawPostProcessing, true);
                 if (toolPostProcessing !== rawPostProcessing) overridePayload.custom_prompt_post_processing = toolPostProcessing;
-                responsePromise = sendProfileChatCompletionRequest_ACU(targetProfile, messages, tavernMaxTokens, overridePayload, abortSignal);
+                responsePromise = sendProfileChatCompletionRequest_ACU(targetProfile, messages, tavernMaxTokens, overridePayload, abortSignal, ...presetContextToolArgs_ACU(effectiveApiConfig));
             } else if (isConnectionProfileChatCompletion_ACU(targetProfile)) {
                 // 不挂工具的 Chat Completion 预设同样直发生成端点，避开第三方脚本对宿主 fetch 的请求改写。
                 useTavernDirectText = true;
-                responsePromise = sendProfileChatCompletionRequest_ACU(targetProfile, messages, tavernMaxTokens, {}, abortSignal);
+                responsePromise = sendProfileChatCompletionRequest_ACU(targetProfile, messages, tavernMaxTokens, {}, abortSignal, ...presetContextToolArgs_ACU(effectiveApiConfig));
             } else {
                 responsePromise = sendConnectionManagerRequest_ACU(profileId, messages, tavernMaxTokens);
             }
@@ -369,29 +385,54 @@ export class RetryableAiResponseError_ACU extends Error {
 
             rawResult = await responsePromise;
 
-        } catch (error) {
-            logError_ACU(`ACU: 调用酒馆连接预设时出错:`, error);
+        } catch (error: any) {
+            const isTimeoutOrAbort = Boolean(
+                abortSignal?.aborted
+                || error?.name === 'TimeoutError'
+                || error?.name === 'AbortError',
+            );
+            if (!isTimeoutOrAbort) {
+                logError_ACU(`ACU: 调用酒馆连接预设时出错:`, error);
+            }
             try {
                 if (originalProfile && !skipProfileSwitch) {
-                    const currentProfileAfterCall = await triggerSlash_ACU('/profile');
+                    const currentProfileAfterCall = await triggerSlashBypassTakeover_ACU('/profile');
                     if (originalProfile !== currentProfileAfterCall) {
                         const escapedOriginalProfile = originalProfile.replace(/"/g, '\\"');
-                        await triggerSlash_ACU(`/profile await=true "${escapedOriginalProfile}"`);
+                        await triggerSlashBypassTakeover_ACU(`/profile await=true "${escapedOriginalProfile}"`);
                         logDebug_ACU(`ACU: 已恢复原酒馆连接预设: "${originalProfile}"`);
                     }
                 }
             } catch (restoreError) {
                 logError_ACU(`ACU: 恢复原预设时出错:`, restoreError);
             }
-            throw new Error(`API请求失败 (酒馆预设): ${error.message}`);
+            if (abortSignal?.aborted) {
+                throw getAbortReason_ACU(abortSignal);
+            }
+            if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+                throw error;
+            }
+            const wrapped = new Error(`API请求失败 (酒馆预设): ${error?.message || String(error)}`) as Error & {
+                cause?: unknown;
+                status?: number;
+                httpStatus?: number;
+                code?: string;
+                providerBody?: string;
+            };
+            wrapped.cause = error;
+            if (typeof error?.status === 'number') wrapped.status = error.status;
+            if (typeof error?.httpStatus === 'number') wrapped.httpStatus = error.httpStatus;
+            if (typeof error?.code === 'string') wrapped.code = error.code;
+            if (typeof error?.providerBody === 'string') wrapped.providerBody = error.providerBody;
+            throw wrapped;
         } finally {
             if (rawResult !== undefined) {
                 try {
                     if (!skipProfileSwitch) {
-                        const currentProfileAfterCall = await triggerSlash_ACU('/profile');
+                        const currentProfileAfterCall = await triggerSlashBypassTakeover_ACU('/profile');
                         if (originalProfile && originalProfile !== currentProfileAfterCall) {
                             const escapedOriginalProfile = originalProfile.replace(/"/g, '\\"');
-                            await triggerSlash_ACU(`/profile await=true "${escapedOriginalProfile}"`);
+                            await triggerSlashBypassTakeover_ACU(`/profile await=true "${escapedOriginalProfile}"`);
                             logDebug_ACU(`ACU: 已恢复原酒馆连接预设: "${originalProfile}"`);
                         }
                     }
@@ -416,12 +457,25 @@ export class RetryableAiResponseError_ACU extends Error {
         } else if (rawResult && typeof rawResult.content === 'string') {
             return rawResult.content.trim();
         } else {
-            const errorMsg = rawResult?.error || JSON.stringify(rawResult);
+            const rawErr = rawResult?.error;
+            let errorMsg = '';
+            if (typeof rawErr === 'string') {
+                errorMsg = rawErr;
+            } else if (rawErr && typeof rawErr === 'object') {
+                const meta: string[] = [];
+                const errType = rawErr.type ?? rawErr.status;
+                if (typeof errType === 'string' || typeof errType === 'number') meta.push(`type=${errType}`);
+                if (typeof rawErr.code === 'string' || typeof rawErr.code === 'number') meta.push(`code=${rawErr.code}`);
+                const msg = typeof rawErr.message === 'string' ? rawErr.message.trim() : '';
+                errorMsg = `${meta.length ? `[${meta.join(', ')}] ` : ''}${msg}`.trim() || JSON.stringify(rawErr);
+            } else {
+                errorMsg = JSON.stringify(rawResult);
+            }
             throw new Error(`酒馆预设API调用返回无效响应: ${errorMsg}`);
         }
 
     } else {
-        if (effectiveApiConfig.useMainApi && !forceDirectApi) {
+        if (effectiveApiConfig.useMainApi) {
             if (tableFillTools.length && isMainApiChatCompletionAvailable_ACU()) {
                 // generateRaw 只返回文本、取不回 tool_calls；带工具时按主连接设置组装请求体直发生成端点。
                 // 工具选择与后处理规则与酒馆连接路径一致：auto 保留模型选择。
@@ -433,18 +487,15 @@ export class RetryableAiResponseError_ACU extends Error {
                 };
                 const mainToolPostProcessing = preserveNativeToolPostProcessing_ACU(routing.postProcessing, true);
                 if (mainToolPostProcessing !== routing.postProcessing) mainOverridePayload.custom_prompt_post_processing = mainToolPostProcessing;
-                const rawMainResult = await sendMainApiChatCompletionRequest_ACU(messages, mainOverridePayload, abortSignal);
+                const rawMainResult = await sendMainApiChatCompletionRequest_ACU(messages, mainOverridePayload, abortSignal, ...presetContextToolArgs_ACU(effectiveApiConfig));
                 return finalizeTableFillTurn(chatTurnFromJson_ACU(rawMainResult).turn);
             }
             logDebug_ACU('ACU: 通过酒馆主API发送请求（流式传输）...');
             if (isMainApiChatCompletionAvailable_ACU()) {
                 // 不挂工具的 Chat Completion 主连接同样直发生成端点，避开 generateRaw 经过的第三方脚本 fetch 包装。
-                const directMainText = await callMainApiChatCompletionText_ACU(messages, abortSignal);
+                const directMainText = await callMainApiChatCompletionText_ACU(messages, abortSignal, undefined, effectiveApiConfig);
                 if (directMainText) return directMainText;
                 throw new RetryableAiResponseError_ACU();
-            }
-            if (strictJsonResponseFormat) {
-                logDebug_ACU('[严格JSON填表] 主 API（generateRaw）路径无请求体扩展通道，response_format 未附加，仅靠提示词约束。');
             }
             if (!isGenerateRawAvailable_ACU()) {
                 throw new Error('TavernHelper.generateRaw 函数不存在。请检查酒馆版本。');
@@ -459,29 +510,6 @@ export class RetryableAiResponseError_ACU extends Error {
             return response.trim();
 
         } else {
-            if (forceDirectApi && effectiveApiConfig.useMainApi) {
-                if (effectiveApiConfig.url && effectiveApiConfig.model) {
-                    logDebug_ACU('ACU: 并发模式启用，强制使用独立API路径。');
-                } else {
-                    logWarn_ACU('ACU: 并发模式要求独立API，但URL或模型未配置，回退主API。');
-                    if (isMainApiChatCompletionAvailable_ACU()) {
-                        const directFallbackText = await callMainApiChatCompletionText_ACU(messages, abortSignal);
-                        if (directFallbackText) return directFallbackText;
-                        throw new RetryableAiResponseError_ACU();
-                    }
-                    if (!isGenerateRawAvailable_ACU()) {
-                        throw new Error('TavernHelper.generateRaw 函数不存在。请检查酒馆版本。');
-                    }
-                    const response = await generateRaw_ACU({
-                        ordered_prompts: messages,
-                        should_stream: settings_ACU.streamingEnabled || false,
-                    });
-                    if (typeof response !== 'string') {
-                        throw new Error('主API调用未返回预期的文本响应。');
-                    }
-                    return response.trim();
-                }
-            }
             if (!effectiveApiConfig.url || !effectiveApiConfig.model) {
                 throw new Error('自定义API的URL或模型未配置。');
             }
@@ -492,12 +520,8 @@ export class RetryableAiResponseError_ACU extends Error {
             const body = buildCustomApiRequestBody_ACU(messages, effectiveApiConfig, {
                 stripModelPrefix: false,
                 streaming,
-                responseFormat: strictJsonResponseFormat,
                 ...(tableFillTools.length ? { tools: tableFillTools } : {}),
             });
-            if (strictJsonResponseFormat) {
-                logDebug_ACU('[严格JSON填表] 已在请求体附加 json_schema response_format。');
-            }
 
             logDebug_ACU('ACU: 调用新的后端生成API:', generateUrl, 'Model:', effectiveApiConfig.model);
             // 填表内部请求绕过第三方脚本对生成端点的 fetch 包装（见 data/gateways/pristine-fetch.ts）。
@@ -533,6 +557,7 @@ export class RetryableAiResponseError_ACU extends Error {
         });
         throw error;
     } finally {
+        takeoverLease.signal.removeEventListener('abort', pauseRequest);
         untrackAbortController_ACU(localAbortController);
         if (currentAbortController_ACU === localAbortController) {
             _set_currentAbortController_ACU(null);
@@ -629,6 +654,7 @@ export class RetryableAiResponseError_ACU extends Error {
     let buffer = '';
     // usage 出现在流末尾的独立 chunk（choices 为空数组），需开启 stream_options.include_usage 才会下发。
     let capturedUsage: AiUsageMetadata_ACU | null = null;
+    let truncationReason: string | null = null;
 
     try {
         while (true) {
@@ -644,20 +670,29 @@ export class RetryableAiResponseError_ACU extends Error {
             buffer = lines.pop() || '';
 
             for (const line of lines) {
-                if (line.startsWith('data: ')) {
-                    const data = line.slice(6);
+                const trimmedLine = line.endsWith('\r') ? line.slice(0, -1) : line;
+                if (trimmedLine.startsWith('data: ')) {
+                    const data = trimmedLine.slice(6);
                     if (data === '[DONE]') continue;
-                    
+
+                    let frameError: string | null = null;
                     try {
                         const json = JSON.parse(data);
+                        frameError = readUpstreamErrorMessage_ACU(json);
                         const content = json?.choices?.[0]?.delta?.content;
                         if (content) {
                             fullContent += content;
+                        }
+                        if (json?.choices?.[0]?.finish_reason === 'length') {
+                            truncationReason = 'length';
                         }
                         // Anthropic SSE 分支（接口协议=claude_messages 时后端原样透传 Anthropic 流，不归一化）：
                         // content_block_delta(text_delta).delta.text 拼内容；message_stop 视为流结束（等价 [DONE]）。
                         if (json?.type === 'content_block_delta' && json?.delta?.type === 'text_delta' && typeof json?.delta?.text === 'string') {
                             fullContent += json.delta.text;
+                        }
+                        if (json?.delta?.stop_reason === 'max_tokens' || json?.stop_reason === 'max_tokens') {
+                            truncationReason = 'max_tokens';
                         }
                         // Gemini SSE 分支（接口协议=gemini_interactions 时后端原样透传 generateContent 流）：
                         // candidates[0].content.parts[].text 拼接（跳过 thought 段）；流结束由连接关闭界定。
@@ -669,11 +704,16 @@ export class RetryableAiResponseError_ACU extends Error {
                                 }
                             }
                         }
+                        if (json?.candidates?.[0]?.finishReason === 'MAX_TOKENS') {
+                            truncationReason = 'MAX_TOKENS';
+                        }
                         const usage = extractResponseUsageMetadata_ACU(json);
                         capturedUsage = mergeAiUsageMetadata_ACU(capturedUsage, usage);
                     } catch (e) {
                         // 忽略解析错误
                     }
+                    // 上游在 HTTP 200 的 SSE 帧里下发 error：必须在 try/catch 之外抛出，否则会被上面的 catch 吞掉。
+                    if (frameError) throw new Error(`API请求失败: ${frameError}`);
                 }
             }
         }
@@ -681,34 +721,97 @@ export class RetryableAiResponseError_ACU extends Error {
         reader.releaseLock();
     }
 
+    if (truncationReason) {
+        logWarn_ACU(`[streamToText] 检测到模型输出因长度上限被截断 (reason=${truncationReason}, receivedLength=${fullContent.length})，内容可能不完整。`);
+    }
     if (capturedUsage && onUsage) {
         try { onUsage(capturedUsage); } catch { /* 用量回调异常不允许影响响应主流程。 */ }
     }
     return fullContent;
   }
 
+  /**
+   * 识别上游在 HTTP 200 下返回的 {error: {message}} / {error: "..."}。
+   * 无错误字段时返回 null；有则返回可读文本。
+   */
+  function readUpstreamErrorMessage_ACU(payload: any): string | null {
+    const error = payload?.error;
+    if (!error) return null;
+    if (typeof error === 'string') return error;
+    if (typeof error?.message === 'string' && error.message) return error.message;
+    return JSON.stringify(error);
+  }
+
   async function parseNonStreamResponse_ACU(response: any, onUsage?: (usage: AiUsageMetadata_ACU) => void) {
+    let data: any;
     try {
-        const data = await response.json();
-        const usage = extractResponseUsageMetadata_ACU(data);
-        if (usage && onUsage) {
-            try { onUsage(usage); } catch { /* 用量回调异常不允许影响响应主流程。 */ }
-        }
-        if (data?.choices?.[0]?.message?.content) {
-            return data.choices[0].message.content;
-        }
-        if (data?.content) {
-            return data.content;
-        }
-        if (typeof data === 'string') {
-            return data;
-        }
-        logError_ACU('[parseNonStreamResponse] Unknown response format:', data);
-        return null;
+        data = await response.json();
     } catch (e) {
         logError_ACU('[parseNonStreamResponse] Failed to parse response:', e);
         return null;
     }
+    // 上游错误必须原样上抛，不能落入下面的"格式未知→null→可重试"路径。
+    const upstreamError = readUpstreamErrorMessage_ACU(data);
+    if (upstreamError) throw new Error(`API请求失败: ${upstreamError}`);
+    const usage = extractResponseUsageMetadata_ACU(data);
+    if (usage && onUsage) {
+        try { onUsage(usage); } catch { /* 用量回调异常不允许影响响应主流程。 */ }
+    }
+    const detectNonStreamTruncation = (payload: any): string | null => {
+        if (payload?.choices?.[0]?.finish_reason === 'length') return 'length';
+        if (payload?.stop_reason === 'max_tokens') return 'max_tokens';
+        if (payload?.candidates?.[0]?.finishReason === 'MAX_TOKENS') return 'MAX_TOKENS';
+        return null;
+    };
+    const truncationReason = detectNonStreamTruncation(data);
+    const warnIfTruncated = (text: string) => {
+        if (truncationReason) {
+            logWarn_ACU(`[parseNonStreamResponse] 检测到模型输出因长度上限被截断 (reason=${truncationReason}, receivedLength=${text.length})，内容可能不完整。`);
+        }
+    };
+
+    const openAiContent = data?.choices?.[0]?.message?.content;
+    if (typeof openAiContent === 'string' && openAiContent) {
+        warnIfTruncated(openAiContent);
+        return openAiContent;
+    }
+    if (Array.isArray(openAiContent)) {
+        const text = openAiContent
+            .filter((part: any) => part && part.type === 'text' && typeof part.text === 'string')
+            .map((part: any) => part.text)
+            .join('');
+        warnIfTruncated(text);
+        return text;
+    }
+    // Anthropic Messages 非流式响应：content 为内容块数组，仅拼接 type === 'text'，跳过 thinking 等非正文块。
+    if (Array.isArray(data?.content)) {
+        const text = data.content
+            .filter((part: any) => part && part.type === 'text' && typeof part.text === 'string')
+            .map((part: any) => part.text)
+            .join('');
+        warnIfTruncated(text);
+        return text;
+    }
+    if (typeof data?.content === 'string') {
+        warnIfTruncated(data.content);
+        return data.content;
+    }
+    // Gemini generateContent 非流式响应：candidates[0].content.parts[] 拼接 text 并跳过 thought 块。
+    const geminiParts = data?.candidates?.[0]?.content?.parts;
+    if (Array.isArray(geminiParts)) {
+        const text = geminiParts
+            .filter((part: any) => part && typeof part.text === 'string' && part.thought !== true)
+            .map((part: any) => part.text)
+            .join('');
+        warnIfTruncated(text);
+        return text;
+    }
+    if (typeof data === 'string') {
+        warnIfTruncated(data);
+        return data;
+    }
+    logError_ACU('[parseNonStreamResponse] Unknown response format:', data);
+    return null;
   }
 
   export async function handleApiResponse_ACU(response: any, signal: AbortSignal | null = null, onUsage?: (usage: AiUsageMetadata_ACU) => void, streaming = settings_ACU.streamingEnabled) {

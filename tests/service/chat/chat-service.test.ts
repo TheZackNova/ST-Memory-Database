@@ -3,6 +3,7 @@
  * 聊天数据服务 单元测试
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { getLatestFrameSheetCheckpoint_ACU } from '../../../src/service/table/storage-frame-v2-sheet-events';
 
 const { mockSettings, mockCurrentJsonTableData, mockGetChatArray, mockSaveChatToHost, mockSaveChatToHostStrict, mockSetChatMessages, mockEmitMessageUpdated, mockLogDebug, mockGetCurrentIsolationKey, mockGetLastOptimizationBase, mockSetLastOptimizationBase, mockSanitizeSheet, mockPersistTablesToChatMessage, mockRunTableUpdateCommit, mockRunTableWriteTransaction, mockLoadTableStateFromFramesV2, mockLoadTableStateFromFramesV2Detailed, mockCollectScheduleSummaryFromFramesV2, mockDeleteSummaryVectorIndexExternal, mockCleanupUnreachable, mockDeriveSheetLifecycleFromFramesV2, mockFoldVectorMirror, mockFinalizeFoldedVectorMirror } = vi.hoisted(() => ({
   mockSettings: {
@@ -49,6 +50,14 @@ vi.mock('../../../src/data/gateways/chat-gateway', () => ({
   getChatLength_ACU: vi.fn(() => 0),
   getLastMessageIndex_ACU: vi.fn(() => -1),
   saveChatToHost_ACU: mockSaveChatToHost,
+
+  saveChatToHostCoalesced_ACU: mockSaveChatToHost,
+
+  openChatSaveCoalescing_ACU: vi.fn(),
+
+  closeChatSaveCoalescing_ACU: vi.fn(),
+
+  forceFlushChatSave_ACU: vi.fn(async () => {}),
   saveChatToHostStrict_ACU: mockSaveChatToHostStrict,
   stopGeneration_ACU: vi.fn(),
   deleteLastMessage_ACU: vi.fn(),
@@ -122,6 +131,9 @@ import {
   shouldRotateV2BoundaryCheckpointForRetainedBuffer_ACU,
   replaceManualRefillSheetBaselineInRangeAtomic_ACU,
   commitManualRefillSheetSnapshotInRangeAtomic_ACU,
+  readManualRefillSession_ACU,
+  clearManualRefillSessionAtomic_ACU,
+  rebuildFullCheckpointAtomic_ACU,
   clearManualRefillIncrementalDataInRange_ACU,
   clearTableDataAtFloors_ACU,
   deleteLocalDataInChatCore_ACU,
@@ -137,6 +149,7 @@ import { resolveTableHistoryStateFromChat_ACU } from '../../../src/service/table
 import { resolveTableStorageStrategy_ACU } from '../../../src/service/table/storage-strategy-resolver';
 import { getTableDataFingerprint_ACU } from '../../../src/service/table/table-data-upgrade-audit';
 import { assertSingleActiveFullCheckpointV2_ACU } from '../../../src/service/table/storage-frame-v2-persist';
+import { getOriginalFullFrameFingerprint_ACU } from '../../../src/service/table/manual-catch-up-provisional-bridge';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -172,6 +185,10 @@ beforeEach(() => {
       Object.assign(data, frame?.perSheetCheckpoints && Object.fromEntries(
         Object.entries(frame.perSheetCheckpoints).map(([sheetKey, checkpoint]: [string, any]) => [sheetKey, checkpoint.data]),
       ));
+      for (const event of frame?.sheetTimelineEvents || []) {
+        if (event.checkpoint.timeline?.kind === 'sheet_hide') delete data[event.checkpoint.sheetKey];
+        else data[event.checkpoint.sheetKey] = event.checkpoint.data;
+      }
     });
     return { baseKind: 'full_checkpoint', data };
   });
@@ -601,6 +618,31 @@ describe('purgeOldLayerData_ACU', () => {
     expect(mockCleanupUnreachable).not.toHaveBeenCalled();
     expect(mockDeleteSummaryVectorIndexExternal).not.toHaveBeenCalled();
     expect(JSON.parse(JSON.stringify(chat))).toEqual(before);
+  });
+
+  it('Issue82：历史 provenance 未满缓冲仍阻止清理，不因已有安全锚点泛化放行', async () => {
+    mockSettings.retainRecentLayers = 10;
+    const chat = Array.from({ length: 35 }, (_, index) => ({
+      is_user: false,
+      qrf_plot: `剧情 ${index}`,
+      TavernDB_ACU_IsolatedData: { '': { _acu_storage_version: 2, storageFrame: {
+        version: 2,
+        ...(index === 20 ? { checkpoint: {
+          kind: 'full', createdAt: 1, reason: 'compaction',
+          data: { sheet_0: { name: '物品表', content: [['row_id'], ['1']] } },
+          compactionProvenance: { version: 1, triggeredAtAiCount: 30, retainCount: 10, bufferLayers: 20 },
+        } } : {}),
+        logEntries: [],
+      } } },
+    }));
+    const before = structuredClone(chat);
+    mockGetChatArray.mockReturnValue(chat);
+
+    await purgeOldLayerData_ACU();
+
+    expect(chat).toEqual(before);
+    expect(shouldRotateV2BoundaryCheckpointForRetainedBuffer_ACU()).toBe(false);
+    expect(mockSaveChatToHostStrict).not.toHaveBeenCalled();
   });
 
   it('retainRecentLayers=0 时跳过', async () => {
@@ -1833,7 +1875,7 @@ describe('ensureV2BoundaryCheckpointForRetainedBuffer_ACU', () => {
     expect(mockLogDebug).toHaveBeenCalledWith(expect.stringContaining('缺少 provenance'));
   });
 
-  it('有隐藏表时 compaction 将 hide checkpoint 迁移到边界 frame 的 perSheetCheckpoints（timeline=sheet_hide）', async () => {
+  it('有隐藏表时 compaction 将 hide checkpoint 迁移到边界 frame 的事件集合', async () => {
     mockSettings.retainRecentLayers = 2;
     const hiddenSheet = {
       uid: 'sheet_hidden',
@@ -1873,7 +1915,8 @@ describe('ensureV2BoundaryCheckpointForRetainedBuffer_ACU', () => {
 
     expect(result).toEqual(expect.objectContaining({ success: true, changed: true, anchorIndex: 23 }));
     const boundaryFrame = chat[23].TavernDB_ACU_IsolatedData[''].storageFrame;
-    expect(boundaryFrame.perSheetCheckpoints.sheet_hidden).toMatchObject({
+    expect(boundaryFrame.perSheetCheckpoints).toBeUndefined();
+    expect(getLatestFrameSheetCheckpoint_ACU(boundaryFrame, 'sheet_hidden')).toMatchObject({
       kind: 'sheet_full',
       reason: 'compaction',
       sheetKey: 'sheet_hidden',
@@ -1883,7 +1926,7 @@ describe('ensureV2BoundaryCheckpointForRetainedBuffer_ACU', () => {
     expect(mockSaveChatToHostStrict).toHaveBeenCalledTimes(1);
   });
 
-  it('无隐藏表时边界 frame 不含 perSheetCheckpoints 字段', async () => {
+  it('无隐藏表时边界 frame 不含单表 checkpoint 或事件字段', async () => {
     mockSettings.retainRecentLayers = 2;
     // 默认 mockDeriveSheetLifecycleFromFramesV2 返回空 lifecycle（无隐藏表）。
     const chat = Array.from({ length: 25 }, (_, index) => ({
@@ -1908,6 +1951,7 @@ describe('ensureV2BoundaryCheckpointForRetainedBuffer_ACU', () => {
     expect(result).toEqual(expect.objectContaining({ success: true, changed: true, anchorIndex: 23 }));
     const boundaryFrame = chat[23].TavernDB_ACU_IsolatedData[''].storageFrame;
     expect(Object.prototype.hasOwnProperty.call(boundaryFrame, 'perSheetCheckpoints')).toBe(false);
+    expect(boundaryFrame.sheetTimelineEvents).toBeUndefined();
     expect(mockSaveChatToHostStrict).toHaveBeenCalledTimes(1);
   });
 
@@ -2134,7 +2178,7 @@ describe('ensureV2BoundaryCheckpointForRetainedBuffer_ACU', () => {
     expect(assertSingleActiveFullCheckpointV2_ACU(chat, '', 'test:s3-2-rethrottle')).toBeNull();
   });
 
-  it('periodic 前滚在混合 user/AI 楼层下按 AI 序数取锚点，并把隐藏表 hide checkpoint 迁移到锚点 perSheetCheckpoints', async () => {
+  it('periodic 前滚在混合 user/AI 楼层下按 AI 序数取锚点，并把隐藏表 hide checkpoint 迁移到事件集合', async () => {
     mockSettings.retainRecentLayers = 0;
     const hiddenSheet = {
       uid: 'sheet_hidden',
@@ -2167,7 +2211,8 @@ describe('ensureV2BoundaryCheckpointForRetainedBuffer_ACU', () => {
     expect(result).toEqual(expect.objectContaining({ success: true, changed: true, anchorIndex: 49 }));
     const boundaryFrame = chat[49].TavernDB_ACU_IsolatedData[''].storageFrame;
     expect(boundaryFrame.checkpoint).toEqual(expect.objectContaining({ kind: 'full', reason: 'periodic' }));
-    expect(boundaryFrame.perSheetCheckpoints.sheet_hidden).toMatchObject({
+    expect(boundaryFrame.perSheetCheckpoints).toBeUndefined();
+    expect(getLatestFrameSheetCheckpoint_ACU(boundaryFrame, 'sheet_hidden')).toMatchObject({
       kind: 'sheet_full',
       reason: 'periodic',
       sheetKey: 'sheet_hidden',
@@ -2574,6 +2619,7 @@ describe('deleteLocalDataInChatCore_ACU', () => {
       'TavernDB_ACU_LocalMessageAnchor',
       '_acu_local_template_base_state_seeded',
       'TavernDB_ACU_IsolatedData',
+      'TavernDB_ACU_NativeSwipeState',
     ]);
     // ModifiedKeys/UpdateGroupKeys 是更新追踪元数据，非数据本体，刻意不置 modified；此处只断言数据字段差集。
     const dataFields = new Set(MESSAGE_TABLE_FIELDS_ACU.filter(field => !['TavernDB_ACU_ModifiedKeys', 'TavernDB_ACU_UpdateGroupKeys'].includes(field)));
@@ -2853,6 +2899,51 @@ describe('deleteLocalDataWithScope_ACU', () => {
     // 编排入口自身的判定/分派不应直接调用事务包装；真实 purge 内部调用恰好 1 次
     expect(mockRunTableWriteTransaction.mock.calls.length).toBeLessThanOrEqual(1);
   });
+
+  it('Issue #83A：按表删除清掉全部表后不再残留空 V2 记录，会话策略回到 empty', async () => {
+    mockRunTableWriteTransaction.mockClear();
+    mockRunTableWriteTransaction.mockImplementation(async (_opts: any, fn: any) => fn());
+    mockSaveChatToHostStrict.mockClear();
+    const chat = buildSheetScopedChat();
+    mockGetChatArray.mockReturnValue(chat);
+
+    const outcome = await deleteLocalDataWithScope_ACU('all', null, null, 'range', ['sheet_0', 'sheet_1']);
+
+    expect(outcome.path).toBe('range');
+    if (outcome.path !== 'range') throw new Error('unreachable');
+    expect(outcome.deletedCount).toBe(2);
+    expect(chat[0].TavernDB_ACU_IsolatedData).toBeUndefined();
+    expect(chat[2].TavernDB_ACU_IsolatedData).toBeUndefined();
+    expect(resolveTableStorageStrategy_ACU(chat, '')).toEqual({ mode: 'empty' });
+    expect(mockSaveChatToHostStrict).toHaveBeenCalledTimes(1);
+  });
+
+  it('Issue #83A：mode=current 清理合法 JSON 字符串 IsolatedData，并原样保留损坏字符串', async () => {
+    mockRunTableWriteTransaction.mockImplementation(async (_opts: any, fn: any) => fn());
+    mockSaveChatToHost.mockClear();
+    const chat: any[] = [
+      {
+        is_user: false,
+        TavernDB_ACU_IsolatedData: JSON.stringify({
+          '': { _acu_storage_version: 2, storageFrame: { version: 2, logEntries: [] } },
+        }),
+      },
+      {
+        is_user: false,
+        TavernDB_ACU_IsolatedData: '{corrupt-json',
+      },
+    ];
+    mockGetChatArray.mockReturnValue(chat);
+
+    const outcome = await deleteLocalDataWithScope_ACU('current', null, null);
+
+    expect(outcome.path).toBe('range');
+    if (outcome.path !== 'range') throw new Error('unreachable');
+    expect(outcome.deletedCount).toBe(1);
+    expect(chat[0].TavernDB_ACU_IsolatedData).toBeUndefined();
+    expect(chat[1].TavernDB_ACU_IsolatedData).toBe('{corrupt-json');
+    expect(mockSaveChatToHost).toHaveBeenCalledTimes(1);
+  });
 });
 
 });
@@ -2992,7 +3083,7 @@ describe('clearTableDataAtFloors_ACU', () => {
     const count = await clearTableDataAtFloors_ACU([0], ['sheet_0']);
 
     expect(count).toBe(1);
-    expect(chat[0].TavernDB_ACU_IsolatedData[''].spv79TransitionCheckpoint).toBeUndefined();
+    expect(chat[0].TavernDB_ACU_IsolatedData).toBeUndefined();
     expect(mockSaveChatToHost).toHaveBeenCalledTimes(1);
   });
 });
@@ -4141,8 +4232,8 @@ describe('commitManualRefillSheetSnapshotInRangeAtomic_ACU', () => {
     },
   });
 
-  it('在既有 full checkpoint 楼层写入完整快照，清理目标表旧数据并保留非目标表', async () => {
-    const chat = [
+  it.each(['object', 'string'])('在既有 full checkpoint 楼层写入完整快照并保留非目标表（%s 容器）', async (format) => {
+    const chat: any[] = [
       makeFrameMessage({
         version: 2,
         checkpoint: {
@@ -4169,11 +4260,24 @@ describe('commitManualRefillSheetSnapshotInRangeAtomic_ACU', () => {
         }],
       }),
     ];
+    const otherSlot = { marker: '保留隔离槽' };
+    for (const message of [chat[0], chat[2]]) {
+      message.TavernDB_ACU_IsolatedData.other = otherSlot;
+      if (format === 'string') {
+        message.TavernDB_ACU_IsolatedData = JSON.stringify(message.TavernDB_ACU_IsolatedData);
+      }
+    }
     mockGetChatArray.mockReturnValue(chat);
+    const before = JSON.parse(JSON.stringify(chat));
+    const replay = mockLoadTableStateFromFramesV2Detailed.getMockImplementation()!;
+    mockLoadTableStateFromFramesV2Detailed.mockImplementationOnce(async (...args: any[]) => {
+      expect(chat).toEqual(before);
+      return replay(...args);
+    });
 
     const result = await commitManualRefillSheetSnapshotInRangeAtomic_ACU({
       isolationKey: '',
-      targetMessageIndices: [0, 1, 2],
+      targetMessageIndices: [2],
       targetSheetKeys: ['sheet_0'],
       snapshotData: {
         sheet_0: {
@@ -4187,7 +4291,8 @@ describe('commitManualRefillSheetSnapshotInRangeAtomic_ACU', () => {
     expect(chat[0].TavernDB_ACU_IsolatedData[''].storageFrame.checkpoint.data.sheet_0.content[1]).toEqual(['20', '旧事件']);
     expect(chat[0].TavernDB_ACU_IsolatedData[''].storageFrame.checkpoint.data.sheet_1.content[1]).toEqual(['20', '保留']);
     expect(chat[2].TavernDB_ACU_IsolatedData[''].storageFrame.logEntries[0].operations[0]).toEqual(expect.objectContaining({ sheetKey: 'sheet_0' }));
-    expect(chat[2].TavernDB_ACU_IsolatedData[''].storageFrame.perSheetCheckpoints.sheet_0).toEqual(expect.objectContaining({
+    expect(chat[2].TavernDB_ACU_IsolatedData[''].storageFrame.perSheetCheckpoints).toBeUndefined();
+    expect(getLatestFrameSheetCheckpoint_ACU(chat[2].TavernDB_ACU_IsolatedData[''].storageFrame, 'sheet_0')).toEqual(expect.objectContaining({
       kind: 'sheet_full',
       timeline: { kind: 'sheet_rebase', activateAtMessageIndex: 2, afterSeq: 1 },
       data: {
@@ -4195,6 +4300,14 @@ describe('commitManualRefillSheetSnapshotInRangeAtomic_ACU', () => {
         content: [['row_id', '事件'], ['1', '重填事件'], ['30', '重填末层事件']],
       },
     }));
+    expect(chat[0].TavernDB_ACU_IsolatedData.other).toEqual(otherSlot);
+    expect(chat[2].TavernDB_ACU_IsolatedData.other).toEqual(otherSlot);
+    const candidate = mockLoadTableStateFromFramesV2Detailed.mock.calls[0][0];
+    expect(candidate[0].TavernDB_ACU_IsolatedData[''].storageFrame.checkpoint.kind).toBe('full');
+    expect(mockLoadTableStateFromFramesV2Detailed).toHaveBeenCalledWith(candidate, '', {
+      updateRuntimeState: false, compatibilityMode: 'disabled',
+    });
+    expect(candidate).not.toBe(chat);
     expect(mockSaveChatToHostStrict).toHaveBeenCalledTimes(1);
   });
 
@@ -4241,7 +4354,8 @@ describe('commitManualRefillSheetSnapshotInRangeAtomic_ACU', () => {
     });
 
     expect(result).toEqual(expect.objectContaining({ success: true, targetMessageIndex: 20, checkpointCount: 1 }));
-    expect(chat[29].TavernDB_ACU_IsolatedData[''].storageFrame.perSheetCheckpoints.sheet_0).toEqual(expect.objectContaining({
+    expect(chat[29].TavernDB_ACU_IsolatedData[''].storageFrame.perSheetCheckpoints).toBeUndefined();
+    expect(getLatestFrameSheetCheckpoint_ACU(chat[29].TavernDB_ACU_IsolatedData[''].storageFrame, 'sheet_0')).toEqual(expect.objectContaining({
       kind: 'sheet_full',
       data: refilledSheet,
       scheduleSummary: { lastFilledAiFloor: 30 },
@@ -4299,8 +4413,9 @@ describe('commitManualRefillSheetSnapshotInRangeAtomic_ACU', () => {
     });
 
     expect(result).toEqual(expect.objectContaining({ success: true, targetMessageIndex: 0 }));
-    expect(chat[2].TavernDB_ACU_IsolatedData[''].storageFrame.perSheetCheckpoints.sheet_0.data.content[1]).toEqual(['new', '重填数据']);
-    expect(chat[2].TavernDB_ACU_IsolatedData[''].storageFrame.perSheetCheckpoints.sheet_0.timeline).toEqual({ kind: 'sheet_rebase', activateAtMessageIndex: 2, afterSeq: 1 });
+    const rebase = getLatestFrameSheetCheckpoint_ACU(chat[2].TavernDB_ACU_IsolatedData[''].storageFrame, 'sheet_0');
+    expect(rebase?.data.content[1]).toEqual(['new', '重填数据']);
+    expect(rebase?.timeline).toEqual({ kind: 'sheet_rebase', activateAtMessageIndex: 2, afterSeq: 1 });
     expect(chat[0].TavernDB_ACU_IsolatedData[''].storageFrame.checkpoint.data.sheet_1.content[1]).toEqual(['keep', '未选数据']);
     expect(chat[2].TavernDB_ACU_IsolatedData[''].storageFrame.logEntries).toHaveLength(1);
   });
@@ -4340,7 +4455,7 @@ describe('commitManualRefillSheetSnapshotInRangeAtomic_ACU', () => {
       fallbackProvenance: expect.objectContaining({ kind: 'manual_refill_template_root', isolationKey: '', targetSheetKeys: ['sheet_0'] }),
     }));
     expect(rootFrame.logEntries[0].operations[0]).toEqual(dataReplace);
-    expect(chat[2].TavernDB_ACU_IsolatedData[''].storageFrame.perSheetCheckpoints.sheet_0).toEqual(expect.objectContaining({
+    expect(getLatestFrameSheetCheckpoint_ACU(chat[2].TavernDB_ACU_IsolatedData[''].storageFrame, 'sheet_0')).toEqual(expect.objectContaining({
       data: { name: '目标表', content: [['row_id', '值'], ['final', '最终值']] },
       timeline: { kind: 'sheet_rebase', activateAtMessageIndex: 2, afterSeq: 3 },
     }));
@@ -4486,8 +4601,8 @@ describe('commitManualRefillSheetSnapshotInRangeAtomic_ACU', () => {
     expect(mockSaveChatToHostStrict).not.toHaveBeenCalled();
   });
 
-  it('严格保存失败时还原本轮范围，避免留下清理后但未提交的快照状态', async () => {
-    const chat = [
+  it.each(['object', 'string'])('严格保存失败时还原本轮范围（%s 容器）', async (format) => {
+    const chat: any[] = [
       makeFrameMessage({
         version: 2,
         checkpoint:{
@@ -4503,6 +4618,11 @@ describe('commitManualRefillSheetSnapshotInRangeAtomic_ACU', () => {
         logEntries: [{ seq: 1, operations: [{ kind: 'row_upsert', sheetKey: 'sheet_0', rowId: '30', cells: ['30'] }], filledSheetKeys: ['sheet_0'], changedSheetKeys: ['sheet_0'], groupKeys: [] }],
       }),
     ];
+    if (format === 'string') {
+      chat.forEach(message => {
+        message.TavernDB_ACU_IsolatedData = JSON.stringify(message.TavernDB_ACU_IsolatedData);
+      });
+    }
     mockGetChatArray.mockReturnValue(chat);
     const before = JSON.parse(JSON.stringify(chat));
     mockSaveChatToHostStrict.mockRejectedValueOnce(new Error('save failed'));
@@ -4517,6 +4637,7 @@ describe('commitManualRefillSheetSnapshotInRangeAtomic_ACU', () => {
     expect(result.success).toBe(false);
     expect(result.error).toContain('save failed');
     expect(JSON.parse(JSON.stringify(chat))).toEqual(before);
+    expect(mockSaveChatToHostStrict).toHaveBeenCalledTimes(1);
   });
 
 });
@@ -4542,11 +4663,18 @@ describe('establishManualRefillTemplateRoot_ACU', () => {
     mockSaveChatToHostStrict.mockResolvedValue(undefined);
   });
 
-  it('清理后全局无 full checkpoint 时，在 earliestV2FrameIndex 建立模板临时根', async () => {
+  it.each(['object', 'string'])('清理后全局无 full checkpoint 时建立临时根并保留容器数据（%s）', async (format) => {
     const chat = [
       makeEmptyFrameMessage('AI楼层0'),
       makeEmptyFrameMessage('AI楼层1'),
     ];
+    const otherSlot = { marker: '保留隔离槽' };
+    const manifest = { indexId: 'retained-index' };
+    chat[0].TavernDB_ACU_IsolatedData.other = otherSlot;
+    chat[0].TavernDB_ACU_IsolatedData[''].summaryVectorIndexManifest = manifest;
+    if (format === 'string') {
+      chat[0].TavernDB_ACU_IsolatedData = JSON.stringify(chat[0].TavernDB_ACU_IsolatedData);
+    }
     mockGetChatArray.mockReturnValue(chat);
 
     const result = await establishManualRefillTemplateRoot_ACU({
@@ -4566,6 +4694,8 @@ describe('establishManualRefillTemplateRoot_ACU', () => {
     expect(rootFrame.checkpoint.fallbackProvenance.rangeStartMessageIndex).toBe(0);
     expect(rootFrame.checkpoint.fallbackProvenance.rangeEndMessageIndex).toBe(1);
     expect(rootFrame.checkpoint.fallbackProvenance.targetSheetKeys).toEqual(['sheet_0']);
+    expect(chat[0].TavernDB_ACU_IsolatedData.other).toEqual(otherSlot);
+    expect(chat[0].TavernDB_ACU_IsolatedData[''].summaryVectorIndexManifest).toEqual(manifest);
     expect(mockSaveChatToHostStrict).toHaveBeenCalledTimes(1);
     // 落点：earliestV2FrameIndex（与末尾 commit 同口径）
     expect(chat[1].TavernDB_ACU_IsolatedData[''].storageFrame.checkpoint).toBeUndefined();
@@ -4627,8 +4757,11 @@ describe('establishManualRefillTemplateRoot_ACU', () => {
     expect(mockSaveChatToHostStrict).not.toHaveBeenCalled();
   });
 
-  it('严格保存失败时原位恢复聊天内存状态', async () => {
+  it.each(['object', 'string'])('严格保存失败时原位恢复聊天内存状态（%s 容器）', async (format) => {
     const chat = [makeEmptyFrameMessage('AI楼层0')];
+    if (format === 'string') {
+      chat[0].TavernDB_ACU_IsolatedData = JSON.stringify(chat[0].TavernDB_ACU_IsolatedData);
+    }
     mockGetChatArray.mockReturnValue(chat);
     const before = JSON.parse(JSON.stringify(chat));
     mockSaveChatToHostStrict.mockRejectedValueOnce(new Error('save failed'));
@@ -4643,6 +4776,7 @@ describe('establishManualRefillTemplateRoot_ACU', () => {
     expect(result.success).toBe(false);
     expect(result.error).toContain('save failed');
     expect(JSON.parse(JSON.stringify(chat))).toEqual(before);
+    expect(mockSaveChatToHostStrict).toHaveBeenCalledTimes(1);
   });
 
   it('runId 与末尾 commit 同公式：isolationKey+范围+模板指纹', async () => {
@@ -4665,5 +4799,506 @@ describe('establishManualRefillTemplateRoot_ACU', () => {
     const fallbackRunId = chat[0].TavernDB_ACU_IsolatedData['tag-1'].storageFrame.checkpoint.fallbackProvenance.runId;
     const expectedRunId = `manual-refill:tag-1:0,2,4:${getTableDataFingerprint_ACU(templateData)}`;
     expect(fallbackRunId).toBe(expectedRunId);
+  });
+
+  it('Issue #83A：前置楼层残留空 V2 壳时，重填选存档位置跳过空壳并落到首个目标 AI 楼层', async () => {
+    const chat: any[] = [
+      {
+        is_user: false,
+        mes: 'AI楼层0（残留空壳）',
+        TavernDB_ACU_IsolatedData: {
+          '': {
+            _acu_storage_version: 2,
+            storageFrame: { version: 2, headRevision: null, perSheetCheckpoints: {}, sheetTimelineEvents: [], logEntries: [] },
+          },
+        },
+      },
+      { is_user: true, mes: '用户1' },
+      { is_user: false, mes: 'AI楼层2（首个目标）' },
+      { is_user: false, mes: 'AI楼层3（次目标）' },
+    ];
+    mockGetChatArray.mockReturnValue(chat);
+
+    const result = await establishManualRefillTemplateRoot_ACU({
+      isolationKey: '',
+      targetSheetKeys: ['sheet_0'],
+      targetMessageIndices: [2, 3],
+      templateData,
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.changed).toBe(true);
+    expect(result.targetMessageIndex).toBe(2);
+    expect(chat[0].TavernDB_ACU_IsolatedData[''].storageFrame.checkpoint).toBeUndefined();
+    expect(chat[2].TavernDB_ACU_IsolatedData[''].storageFrame.checkpoint.kind).toBe('full');
+  });
+
+  it('Issue #83A：前置空 V2 壳之后存在真实内容帧时，重填选存档位置跳过空壳并选中最早有效帧', async () => {
+    const chat: any[] = [
+      makeEmptyFrameMessage('AI楼层0（残留空壳）'),
+      { is_user: true, mes: '用户1' },
+      {
+        is_user: false,
+        mes: 'AI楼层2（有效帧）',
+        TavernDB_ACU_IsolatedData: {
+          '': {
+            _acu_storage_version: 2,
+            storageFrame: {
+              version: 2,
+              logEntries: [{ seq: 1, filledSheetKeys: ['sheet_1'], operations: [{ kind: 'row_upsert', sheetKey: 'sheet_1', rowId: '1', cells: ['1'] }] }],
+            },
+          },
+        },
+      },
+      { is_user: false, mes: 'AI楼层3（重填目标）' },
+    ];
+    mockGetChatArray.mockReturnValue(chat);
+
+    const result = await establishManualRefillTemplateRoot_ACU({
+      isolationKey: '',
+      targetSheetKeys: ['sheet_0'],
+      targetMessageIndices: [3],
+      templateData,
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.changed).toBe(true);
+    expect(result.targetMessageIndex).toBe(2);
+    expect(chat[0].TavernDB_ACU_IsolatedData[''].storageFrame.checkpoint).toBeUndefined();
+    expect(chat[2].TavernDB_ACU_IsolatedData[''].storageFrame.checkpoint.kind).toBe('full');
+  });
+
+  it.each([
+    ['空 checkpoint', { version: 2, checkpoint: {}, logEntries: [] }],
+    ['清空事件', { version: 2, event: { kind: 'clear' }, logEntries: [] }],
+    ['重填进度', { version: 2, manualRefillProgress: { kind: 'manual_refill', status: 'complete', selectedSheetKeys: [] }, logEntries: [] }],
+    ['未知字段', { version: 2, customUnknownField: true, logEntries: [] }],
+  ])('Issue #83A 负例：前置帧含%s时不当作空壳跳过', async (_label, protectedFrame) => {
+    const chat: any[] = [
+      {
+        is_user: false,
+        mes: 'AI楼层0（受保护帧）',
+        TavernDB_ACU_IsolatedData: {
+          '': {
+            _acu_storage_version: 2,
+            storageFrame: protectedFrame,
+          },
+        },
+      },
+      { is_user: true, mes: '用户1' },
+      { is_user: false, mes: 'AI楼层2（重填目标）' },
+    ];
+    mockGetChatArray.mockReturnValue(chat);
+
+    const result = await establishManualRefillTemplateRoot_ACU({
+      isolationKey: '',
+      targetSheetKeys: ['sheet_0'],
+      targetMessageIndices: [2],
+      templateData,
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.targetMessageIndex).toBe(0);
+    expect(chat[0].TavernDB_ACU_IsolatedData[''].storageFrame.checkpoint.kind).toBe('full');
+    expect(chat[2].TavernDB_ACU_IsolatedData).toBeUndefined();
+  });
+
+  it('Issue #83A：commitManualRefillSheetSnapshotInRangeAtomic_ACU 同样跳过前置空 V2 壳', async () => {
+    const finalSheet = { name: '物品表', content: [['row_id', '物品名'], ['1', '重填剑']] };
+    const chat: any[] = [
+      makeEmptyFrameMessage('AI楼层0（残留空壳）'),
+      { is_user: true, mes: '用户1' },
+      { is_user: false, mes: 'AI楼层2（首个目标）' },
+      { is_user: false, mes: 'AI楼层3（末目标）' },
+    ];
+    mockGetChatArray.mockReturnValue(chat);
+    mockLoadTableStateFromFramesV2Detailed.mockResolvedValueOnce({
+      baseKind: 'full_checkpoint',
+      data: { ...templateData, sheet_0: finalSheet },
+    });
+
+    const result = await commitManualRefillSheetSnapshotInRangeAtomic_ACU({
+      isolationKey: '',
+      targetMessageIndices: [2, 3],
+      targetSheetKeys: ['sheet_0'],
+      snapshotData: { sheet_0: finalSheet },
+      templateData,
+    });
+
+    expect(result).toEqual(expect.objectContaining({ success: true, changed: true, targetMessageIndex: 2 }));
+    expect(chat[0].TavernDB_ACU_IsolatedData[''].storageFrame.checkpoint).toBeUndefined();
+    expect(chat[2].TavernDB_ACU_IsolatedData[''].storageFrame.checkpoint.kind).toBe('full');
+    expect(getLatestFrameSheetCheckpoint_ACU(chat[3].TavernDB_ACU_IsolatedData[''].storageFrame, 'sheet_0')?.data).toEqual(finalSheet);
+  });
+});
+
+// ═══ Issue #83B：manualRefillSessionV1 读写清与 rebuildFullCheckpointAtomic_ACU ═══
+describe('Issue #83B manualRefillSessionV1 会话元数据与原子清除', () => {
+  const makeValidSession = (overrides: Record<string, any> = {}) => ({
+    version: 1 as const,
+    kind: 'manual_refill_session' as const,
+    runId: 'run-session-1',
+    isolationKey: '',
+    status: 'in_progress' as const,
+    rangeIndices: [0, 2],
+    targetSheetKeys: ['sheet_0', 'sheet_1'],
+    templateFingerprint: 'tpl-fp-1',
+    batchSize: 1,
+    perSheetProgress: {
+      sheet_0: { lastCommittedMessageIndex: 0, committedBatchCount: 1, updatedAt: 1000 },
+    },
+    createdAt: 900,
+    updatedAt: 1000,
+    ...overrides,
+  });
+
+  it('readManualRefillSession_ACU 在无会话时返回 none，多楼层存在时返回 updatedAt 最新一条', () => {
+    expect(readManualRefillSession_ACU([], '')).toEqual({ status: 'none' });
+
+    const older = makeValidSession({ updatedAt: 1000, perSheetProgress: { sheet_0: { lastCommittedMessageIndex: 0, committedBatchCount: 1, updatedAt: 1000 } } });
+    const newer = makeValidSession({
+      updatedAt: 2000,
+      perSheetProgress: {
+        sheet_0: { lastCommittedMessageIndex: 2, committedBatchCount: 2, updatedAt: 2000 },
+      },
+    });
+    const chat = [
+      { is_user: false, mes: 'AI0', TavernDB_ACU_IsolatedData: { '': { manualRefillSessionV1: older } } },
+      { is_user: true, mes: 'U1' },
+      { is_user: false, mes: 'AI2', TavernDB_ACU_IsolatedData: { '': { manualRefillSessionV1: newer } } },
+    ];
+
+    const read = readManualRefillSession_ACU(chat, '');
+    expect(read.status).toBe('found');
+    if (read.status === 'found') {
+      expect(read.messageIndex).toBe(2);
+      expect(read.allMessageIndices).toEqual([0, 2]);
+      expect(read.session.perSheetProgress.sheet_0.lastCommittedMessageIndex).toBe(2);
+    }
+  });
+
+  it('readManualRefillSession_ACU 对损坏元数据或 isolationKey 漂移 fail-loud 返回 corrupted 且不改写现场', () => {
+    const chat = [
+      { is_user: false, mes: 'AI0', TavernDB_ACU_IsolatedData: { '': { manualRefillSessionV1: { version: 1, kind: 'bad' } } } },
+    ];
+    const snapshotBefore = JSON.stringify(chat);
+
+    const read = readManualRefillSession_ACU(chat, '');
+    expect(read.status).toBe('corrupted');
+    if (read.status === 'corrupted') {
+      expect(read.messageIndex).toBe(0);
+    }
+    expect(JSON.stringify(chat)).toBe(snapshotBefore);
+  });
+
+  it('clearManualRefillSessionAtomic_ACU 原子清除会话并在严格保存失败时完整原位回滚', async () => {
+    const session = makeValidSession();
+    const chat: any[] = [
+      {
+        is_user: false,
+        mes: 'AI0',
+        TavernDB_ACU_IsolatedData: {
+          '': {
+            _acu_storage_version: 2,
+            storageFrame: { version: 2, logEntries: [] },
+            manualRefillSessionV1: session,
+          },
+        },
+      },
+      {
+        is_user: false,
+        mes: 'AI1',
+        TavernDB_ACU_IsolatedData: {
+          '': {
+            manualRefillSessionV1: session,
+          },
+        },
+      },
+    ];
+    mockGetChatArray.mockReturnValue(chat);
+
+    // 1. 严格保存失败 -> 原位回滚，两层会话都在
+    mockSaveChatToHostStrict.mockRejectedValueOnce(new Error('host save failed'));
+    const failed = await clearManualRefillSessionAtomic_ACU('', { expectedRunId: session.runId });
+    expect(failed.success).toBe(false);
+    expect(chat[0].TavernDB_ACU_IsolatedData[''].manualRefillSessionV1).toEqual(session);
+    expect(chat[1].TavernDB_ACU_IsolatedData[''].manualRefillSessionV1).toEqual(session);
+
+    // 2. 严格保存成功 -> 两层清除，纯会话空壳楼层回收整个隔离容器，保留有 storageFrame 的楼层
+    const cleared = await clearManualRefillSessionAtomic_ACU('', { expectedRunId: session.runId });
+    expect(cleared).toEqual({ success: true, changed: true, clearedCount: 2 });
+    expect(chat[0].TavernDB_ACU_IsolatedData[''].manualRefillSessionV1).toBeUndefined();
+    expect(chat[0].TavernDB_ACU_IsolatedData[''].storageFrame).toEqual({ version: 2, logEntries: [] });
+    expect(chat[1].TavernDB_ACU_IsolatedData).toBeUndefined();
+  });
+
+  it('commitManualRefillSheetSnapshotInRangeAtomic_ACU 携带 clearManualRefillSessionRunId 时在同一次严格保存中清除会话', async () => {
+    const templateData = {
+      mate: { type: 'chatSheets', version: 1 },
+      sheet_0: { uid: 'sheet_0', name: '物品表', content: [['row_id', '物品名']] },
+    };
+    const finalSheet = { uid: 'sheet_0', name: '物品表', content: [['row_id', '物品名'], ['1', '最终剑']] };
+    const session = makeValidSession({ runId: 'run-terminal-clear', targetSheetKeys: ['sheet_0'], rangeIndices: [0, 2] });
+    const chat: any[] = [
+      {
+        is_user: false,
+        mes: 'AI0',
+        TavernDB_ACU_IsolatedData: {
+          '': {
+            _acu_storage_version: 2,
+            storageFrame: {
+              version: 2,
+              checkpoint: { kind: 'full', reason: 'manual', createdAt: 1, data: templateData },
+              logEntries: [],
+            },
+            manualRefillSessionV1: session,
+          },
+        },
+      },
+      { is_user: true, mes: 'U1' },
+      {
+        is_user: false,
+        mes: 'AI2',
+        TavernDB_ACU_IsolatedData: {
+          '': {
+            _acu_storage_version: 2,
+            storageFrame: { version: 2, logEntries: [] },
+            manualRefillSessionV1: session,
+          },
+        },
+      },
+    ];
+    mockGetChatArray.mockReturnValue(chat);
+    mockLoadTableStateFromFramesV2Detailed.mockResolvedValueOnce({
+      baseKind: 'full_checkpoint',
+      data: { ...templateData, sheet_0: finalSheet },
+    });
+
+    const result = await commitManualRefillSheetSnapshotInRangeAtomic_ACU({
+      isolationKey: '',
+      targetMessageIndices: [0, 2],
+      targetSheetKeys: ['sheet_0'],
+      snapshotData: { sheet_0: finalSheet },
+      templateData,
+      clearManualRefillSessionRunId: 'run-terminal-clear',
+    });
+
+    expect(result.success).toBe(true);
+    expect(mockSaveChatToHostStrict).toHaveBeenCalledTimes(1);
+    expect(chat[0].TavernDB_ACU_IsolatedData[''].manualRefillSessionV1).toBeUndefined();
+    expect(chat[2].TavernDB_ACU_IsolatedData[''].manualRefillSessionV1).toBeUndefined();
+  });
+});
+
+describe('Issue #83B rebuildFullCheckpointAtomic_ACU 显式移除旧完整存档点并重建', () => {
+  const makeFullData = (itemName: string) => ({
+    mate: { type: 'chatSheets', version: 1 },
+    sheet_0: { uid: 'sheet_0', name: '物品表', content: [['row_id', '物品名'], ['1', itemName]] },
+  });
+
+  const makeFullMsg = (data: any, extraTag: Record<string, any> = {}, logEntries: any[] = []) => ({
+    is_user: false,
+    mes: 'AI full',
+    TavernDB_ACU_IsolatedData: {
+      '': {
+        _acu_storage_version: 2,
+        storageFrame: {
+          version: 2,
+          checkpoint: {
+            kind: 'full',
+            reason: 'init',
+            createdAt: 100,
+            data,
+          },
+          logEntries,
+        },
+        ...extraTag,
+      },
+    },
+  });
+
+  it('正常路径：移除旧完整存档点、回收空壳、原样备份到 recoveryBackup、在目标楼层重建并保留目标之后增量', async () => {
+    const oldData = makeFullData('旧铁剑');
+    const rebuiltData = makeFullData('重建圣剑');
+    const postTargetLog = [{ seq: 1, entryId: 'e-post', operations: [{ kind: 'row_upsert', sheetKey: 'sheet_0', rowId: '2', cells: ['2', '后续道具'] }] }];
+    const session = {
+      version: 1 as const,
+      kind: 'manual_refill_session' as const,
+      runId: 'run-rebuild-1',
+      isolationKey: '',
+      status: 'in_progress' as const,
+      rangeIndices: [0, 2],
+      targetSheetKeys: ['sheet_0'],
+      templateFingerprint: 'fp-1',
+      batchSize: 1,
+      perSheetProgress: { sheet_0: { lastCommittedMessageIndex: 2, committedBatchCount: 2, updatedAt: 500 } },
+      createdAt: 100,
+      updatedAt: 500,
+    };
+    const chat: any[] = [
+      makeFullMsg(oldData, { manualRefillSessionV1: session }),
+      {
+        is_user: false,
+        mes: 'AI1 旧中间增量',
+        TavernDB_ACU_IsolatedData: {
+          '': {
+            _acu_storage_version: 2,
+            storageFrame: {
+              version: 2,
+              headRevision: 'rev-1',
+              logEntries: [{ seq: 1, entryId: 'e1', operations: [{ kind: 'row_upsert', sheetKey: 'sheet_0', rowId: '1', cells: ['1', '中间'] }] }],
+            },
+          },
+        },
+      },
+      { is_user: false, mes: 'AI2 新完整存档目标' },
+      {
+        is_user: false,
+        mes: 'AI3 目标之后增量',
+        TavernDB_ACU_IsolatedData: {
+          '': {
+            _acu_storage_version: 2,
+            storageFrame: {
+              version: 2,
+              logEntries: postTargetLog,
+            },
+          },
+        },
+      },
+    ];
+    mockGetChatArray.mockReturnValue(chat);
+    const oldFrameBefore = JSON.parse(JSON.stringify(chat[0].TavernDB_ACU_IsolatedData[''].storageFrame));
+    const expectedOldFp = getOriginalFullFrameFingerprint_ACU(oldFrameBefore);
+    mockLoadTableStateFromFramesV2Detailed
+      .mockResolvedValueOnce({ baseKind: 'full_checkpoint', data: rebuiltData })
+      .mockResolvedValueOnce({ baseKind: 'full_checkpoint', data: rebuiltData });
+
+    const result = await rebuildFullCheckpointAtomic_ACU({
+      isolationKey: '',
+      targetMessageIndex: 2,
+      snapshotData: rebuiltData as any,
+      expectedOldFullIndex: 0,
+      expectedOldFullFingerprint: expectedOldFp,
+      pruneLogMessageIndices: [1],
+      clearManualRefillSessionRunId: 'run-rebuild-1',
+    });
+
+    expect(result).toEqual({
+      success: true,
+      changed: true,
+      oldFullMessageIndex: 0,
+      newFullMessageIndex: 2,
+      prunedMessageCount: 2,
+    });
+    expect(mockSaveChatToHostStrict).toHaveBeenCalledTimes(1);
+    // 旧完整存档楼层与被清理的旧增量楼层均已移除空壳
+    expect(chat[0].TavernDB_ACU_IsolatedData).toBeUndefined();
+    expect(chat[1].TavernDB_ACU_IsolatedData).toBeUndefined();
+    // 目标楼层写入新 full checkpoint，并保存旧 full frame 备份
+    const targetTag = chat[2].TavernDB_ACU_IsolatedData[''];
+    expect(targetTag.storageFrame.checkpoint.kind).toBe('full');
+    expect(targetTag.storageFrame.checkpoint.data).toEqual(rebuiltData);
+    expect(targetTag.storageFrame.logEntries).toEqual([]);
+    expect(targetTag.recoveryBackup).toEqual(expect.objectContaining({
+      version: 1,
+      recoveryKind: 'rebuilt_full_checkpoint_from_manual_refill',
+      sourceMessageIndex: 0,
+      storageFrame: oldFrameBefore,
+    }));
+    // 目标楼层之后的增量完整保留
+    expect(chat[3].TavernDB_ACU_IsolatedData[''].storageFrame.logEntries).toEqual(postTargetLog);
+    // 严格校验了边界与全历史双点位回放（compatibilityMode: 'disabled'）
+    expect(mockLoadTableStateFromFramesV2Detailed).toHaveBeenCalledTimes(2);
+    expect(mockLoadTableStateFromFramesV2Detailed).toHaveBeenNthCalledWith(1, expect.any(Array), '', expect.objectContaining({
+      maxMessageIndex: 2,
+      updateRuntimeState: false,
+      compatibilityMode: 'disabled',
+    }));
+    expect(mockLoadTableStateFromFramesV2Detailed).toHaveBeenNthCalledWith(2, expect.any(Array), '', expect.objectContaining({
+      updateRuntimeState: false,
+      compatibilityMode: 'disabled',
+    }));
+    expect(assertSingleActiveFullCheckpointV2_ACU(chat, '', 'test-post-rebuild')).toBeNull();
+  });
+
+  it('多根聊天、指纹不匹配、裁剪目标后楼层一律 fail-closed 且不改写现场', async () => {
+    const dataA = makeFullData('A');
+    const dataB = makeFullData('B');
+
+    // 1. 多根聊天 fail-closed
+    const multiRootChat = [makeFullMsg(dataA), makeFullMsg(dataB)];
+    mockGetChatArray.mockReturnValue(multiRootChat);
+    const multiRes = await rebuildFullCheckpointAtomic_ACU({
+      isolationKey: '',
+      targetMessageIndex: 1,
+      snapshotData: dataB as any,
+    });
+    expect(multiRes.success).toBe(false);
+    expect(multiRes.error).toContain('多个整库 full checkpoint');
+    expect(mockSaveChatToHostStrict).not.toHaveBeenCalled();
+
+    // 2. 旧根指纹不匹配 fail-closed
+    const singleChat = [makeFullMsg(dataA), { is_user: false, mes: 'AI1' }];
+    mockGetChatArray.mockReturnValue(singleChat);
+    const fpRes = await rebuildFullCheckpointAtomic_ACU({
+      isolationKey: '',
+      targetMessageIndex: 1,
+      snapshotData: dataB as any,
+      expectedOldFullFingerprint: 'stale-fingerprint',
+    });
+    expect(fpRes.success).toBe(false);
+    expect(fpRes.error).toContain('指纹不匹配');
+    expect(mockSaveChatToHostStrict).not.toHaveBeenCalled();
+
+    // 3. pruneLogMessageIndices 包含晚于 targetMessageIndex 的楼层 fail-closed
+    const pruneRes = await rebuildFullCheckpointAtomic_ACU({
+      isolationKey: '',
+      targetMessageIndex: 1,
+      snapshotData: dataB as any,
+      pruneLogMessageIndices: [2],
+    });
+    expect(pruneRes.success).toBe(false);
+    expect(pruneRes.error).toContain('不允许裁剪晚于目标楼层');
+    expect(mockSaveChatToHostStrict).not.toHaveBeenCalled();
+  });
+
+  it('候选严格回放指纹不一致或严格保存失败时，完整回滚所有受影响楼层', async () => {
+    const oldData = makeFullData('旧剑');
+    const rebuiltData = makeFullData('新剑');
+    const chat: any[] = [
+      makeFullMsg(oldData),
+      { is_user: false, mes: 'AI1' },
+    ];
+    mockGetChatArray.mockReturnValue(chat);
+    const beforeSnapshot = JSON.stringify(chat);
+
+    // 1. 候选严格回放结果与目标快照指纹不一致 -> 不触发保存、原现场未动
+    mockLoadTableStateFromFramesV2Detailed.mockResolvedValueOnce({
+      baseKind: 'full_checkpoint',
+      data: makeFullData('错误回放结果'),
+    });
+    const mismatchRes = await rebuildFullCheckpointAtomic_ACU({
+      isolationKey: '',
+      targetMessageIndex: 1,
+      snapshotData: rebuiltData as any,
+    });
+    expect(mismatchRes.success).toBe(false);
+    expect(mismatchRes.error).toContain('指纹不一致');
+    expect(mockSaveChatToHostStrict).not.toHaveBeenCalled();
+    expect(JSON.stringify(chat)).toBe(beforeSnapshot);
+
+    // 2. 严格保存抛错 -> 原位回滚全部受影响楼层
+    mockLoadTableStateFromFramesV2Detailed
+      .mockResolvedValueOnce({ baseKind: 'full_checkpoint', data: rebuiltData })
+      .mockResolvedValueOnce({ baseKind: 'full_checkpoint', data: rebuiltData });
+    mockSaveChatToHostStrict.mockRejectedValueOnce(new Error('disk full'));
+    const saveFailRes = await rebuildFullCheckpointAtomic_ACU({
+      isolationKey: '',
+      targetMessageIndex: 1,
+      snapshotData: rebuiltData as any,
+    });
+    expect(saveFailRes.success).toBe(false);
+    expect(saveFailRes.error).toContain('disk full');
+    expect(JSON.stringify(chat)).toBe(beforeSnapshot);
   });
 });

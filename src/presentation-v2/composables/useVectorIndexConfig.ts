@@ -35,6 +35,16 @@ import type {
   SummaryVectorIndexStats_ACU,
 } from '../../service/vector/summary-vector-index-types';
 import { useToastStore } from '../stores/toast-store';
+import { getCurrentChatFillModeBehavior_ACU } from '../../service/fill-mode/fill-mode-gate';
+import { formatVectorHealthStatus, formatVectorIndexReason } from '../copy/error-enum-labels';
+
+function getVectorIndexDisplayName(): string {
+  try {
+    return getCurrentChatFillModeBehavior_ACU().mode === 'vector' ? 'Chỉ mục bảng vector' : 'Chỉ mục giao hỏa';
+  } catch {
+    return 'Chỉ mục giao hỏa';
+  }
+}
 
 type MessageKind = 'info' | 'success' | 'warning' | 'error';
 type BadgeVariant = 'neutral' | 'accent' | 'success' | 'warning' | 'danger';
@@ -529,7 +539,7 @@ export function useVectorIndexConfig() {
         { muteable: false },
       );
     } catch (error: any) {
-      notify('error', `Xóa chỉ mục giao hỏa hiện tại thất bại: ${error?.message || 'Lỗi không xác định'}`, { muteable: false });
+      notify('error', `Xóa ${getVectorIndexDisplayName()} hiện tại thất bại: ${error?.message || 'Lỗi không xác định'}`, { muteable: false });
     } finally {
       maintenanceBusy.value = false;
     }
@@ -539,29 +549,30 @@ export function useVectorIndexConfig() {
     if (maintenanceBusy.value || buildBusy.value) return;
     maintenanceBusy.value = true;
     progressToastId = null;
-    notifyProgress('Đang kiểm tra chỉ mục giao hỏa cũ...');
+    const indexLabel = getVectorIndexDisplayName();
+    notifyProgress(`Đang kiểm tra ${indexLabel.toLowerCase()} cũ...`);
     try {
       const report = await inspectSummaryVectorIndexHealth_ACU();
       const legacyCount = report.legacyManifestCount || 0;
       if (legacyCount === 0) {
-        notify('info', 'Hiện không có chỉ mục giao hỏa cũ nào có thể di chuyển.', { muteable: false });
+        notify('info', `Hiện không có ${indexLabel.toLowerCase()} cũ nào để di chuyển.`, { muteable: false });
         return;
       }
 
-      notifyProgress('Đang di chuyển chỉ mục giao hỏa cũ...');
+      notifyProgress(`Đang di chuyển ${indexLabel.toLowerCase()} cũ...`);
       const result = await migrateLegacySummaryVectorIndexToContentAddressed_ACU();
       await refreshIndexStatus(false);
       if (result.success && !result.skipped) {
-        notify('success', `Di chuyển không phá hủy chỉ mục giao hỏa cũ hoàn tất: ${result.indexedRowCount || 0} hàng, ${result.chunkCount || 0} chunks. V2 pointer mới đã được phát hành durable; đối tượng ngoài cũ không bị xóa trên đường cam kết chính, sau đó sẽ do GC an toàn xử lý.`, { muteable: false });
+        notify('success', `Di chuyển không phá hủy ${indexLabel.toLowerCase()} cũ hoàn tất: ${result.indexedRowCount || 0} hàng, ${result.chunkCount || 0} phân đoạn. Con trỏ chỉ mục mới đã được lưu và phát hành; đối tượng ngoài cũ không bị xóa trên luồng cam kết chính, sẽ được thu hồi an toàn sau.`, { muteable: false });
         return;
       }
 
       const reason = result.errors?.length
         ? result.errors.join('; ')
-        : (result.reason || 'Không có nội dung để di chuyển');
-      notify(result.success ? 'info' : 'warning', `Chưa thực hiện di chuyển chỉ mục giao hỏa cũ: ${reason}`, { muteable: false });
+        : (result.reason ? formatVectorIndexReason(result.reason) : 'Không có nội dung để di chuyển');
+      notify(result.success ? 'info' : 'warning', `Chưa chạy di chuyển ${indexLabel.toLowerCase()} cũ: ${reason}`, { muteable: false });
     } catch (error: any) {
-      notify('error', `Di chuyển chỉ mục giao hỏa cũ thất bại: ${error?.message || 'Lỗi không xác định'}`, { muteable: false });
+      notify('error', `Di chuyển ${indexLabel.toLowerCase()} cũ thất bại: ${error?.message || 'Lỗi không xác định'}`, { muteable: false });
     } finally {
       maintenanceBusy.value = false;
     }
@@ -571,20 +582,21 @@ export function useVectorIndexConfig() {
     if (buildBusy.value) return;
     buildBusy.value = true;
     progressToastId = null;
-    notifyProgress('Đang dựng lại snapshot chỉ mục giao hỏa...');
+    const indexLabel = getVectorIndexDisplayName();
+    notifyProgress(`Đang dựng lại snapshot ${indexLabel.toLowerCase()}...`);
     try {
       const result = await rebuildCurrentSummaryVectorIndexNow_ACU();
       if (result.success && !result.skipped) {
-        notify('success', `Dựng lại snapshot chỉ mục giao hỏa hoàn tất: ${result.indexedRowCount || 0} hàng, ${result.chunkCount || 0} chunks.`, { muteable: false });
+        notify('success', `Dựng lại snapshot ${indexLabel.toLowerCase()} hoàn tất: ${result.indexedRowCount || 0} hàng, ${result.chunkCount || 0} phân đoạn.`, { muteable: false });
         await refreshIndexStatus(false);
         return;
       }
       const reason = result.errors?.length
         ? result.errors.join('; ')
-        : (result.reason || 'Không có nội dung để dựng lại');
-      notify(result.success ? 'info' : 'error', `Snapshot chỉ mục giao hỏa chưa hoàn tất: ${reason}`, { muteable: false });
+        : (result.reason ? formatVectorIndexReason(result.reason) : 'Không có nội dung để dựng lại');
+      notify(result.success ? 'info' : 'error', `Snapshot ${indexLabel.toLowerCase()} chưa hoàn tất: ${reason}`, { muteable: false });
     } catch (error: any) {
-      notify('error', `Dựng lại snapshot chỉ mục giao hỏa thất bại: ${error?.message || 'Lỗi không xác định'}`, { muteable: false });
+      notify('error', `Dựng lại snapshot ${indexLabel.toLowerCase()} thất bại: ${error?.message || 'Lỗi không xác định'}`, { muteable: false });
     } finally {
       buildBusy.value = false;
     }
@@ -610,7 +622,7 @@ export function useVectorIndexConfig() {
       },
       {
         label: 'Sức khỏe danh tính',
-        value: `${healthReport.value?.status || 'unknown'} / ${healthReport.value?.identityMismatchCount || 0} identity / ${healthReport.value?.pathIdentityCollisionCount || 0} collision / ${healthReport.value?.checksumMismatchCount || 0} checksum`,
+        value: `${formatVectorHealthStatus(healthReport.value?.status)} / danh tính bất thường ${healthReport.value?.identityMismatchCount || 0} / xung đột đường dẫn ${healthReport.value?.pathIdentityCollisionCount || 0} / kiểm tra bất thường ${healthReport.value?.checksumMismatchCount || 0}`,
       },
       {
         label: 'Legacy chờ di chuyển',

@@ -1,5 +1,6 @@
 import type { AgentConversationMessage_ACU, AgentHandoffSummaryStateV2_ACU } from './agent-model';
 import type { TokenCounter_ACU } from './agent-token-budget';
+import { withContentSafetyIdentity_ACU } from '../../../shared/content-safety.js';
 
 type AgentHandoffSemanticCall_ACU = (messages: Array<{ role: string; content: string }>) => Promise<string | null>;
 
@@ -52,7 +53,7 @@ export function createAgentHandoffSemanticSummaryAdapter_ACU(call: AgentHandoffS
       const request = (repair: boolean): Array<{ role: string; content: string }> => [
         {
           role: 'system',
-          content: 'Bạn chỉ chịu trách nhiệm nén các sự thật của hội thoại đầu vào thành JSON. Không được gọi công cụ, không được lập kế hoạch, không được viết tiểu thuyết. Đầu ra phải là một đối tượng JSON duy nhất, các trường chính xác là currentGoal, effectiveConstraints, decisions, completedItems, pendingItems, blockers, continuityFacts, readKeys, recentTurns; currentGoal là chuỗi, các trường còn lại đều là mảng chuỗi. Không được bịa địa chỉ đọc hay dấu vân tay lượt.',
+          content: withContentSafetyIdentity_ACU('Bạn là trợ lý nén sự thật hội thoại. Bạn chỉ chịu trách nhiệm nén các sự thật của hội thoại đầu vào thành JSON. Không được gọi công cụ, không được lập kế hoạch, không được viết tiểu thuyết. Đầu ra phải là một đối tượng JSON duy nhất, các trường chính xác là currentGoal, effectiveConstraints, decisions, completedItems, pendingItems, blockers, continuityFacts, readKeys, recentTurns; currentGoal là chuỗi, các trường còn lại đều là mảng chuỗi. Không được bịa địa chỉ đọc hoặc dấu vân tay lượt.'),
         },
         { role: 'user', content: repair ? `Đầu ra lần trước không đúng hợp đồng JSON. Chỉ xuất JSON đúng hợp đồng, không giải thích.\nNguồn: ${source}` : `Nguồn: ${source}` },
       ];

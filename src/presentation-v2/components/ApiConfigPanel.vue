@@ -7,7 +7,7 @@
       Chưa có preset API khả dụng, hãy tạo mới và đặt làm hiện tại hoặc mặc định toàn cục.
     </AcuMessage>
 
-    <AcuFormRow label="Preset API hiện tại" hint="Dấu sao là preset mặc định cho cuộc trò chuyện mới.">
+    <AcuFormRow label="Preset API hiện tại" hint="Ngôi sao sáng nghĩa là cuộc trò chuyện mới mặc định dùng preset này.">
       <div class="acu-api-config-panel__select-row">
         <AcuPresetDropdown
           :items="presetDropdownItems"
@@ -16,7 +16,7 @@
           :disabled="!store.hasPresets"
           placeholder="Chưa chọn preset API"
           @update:model-value="selectPreset"
-          @set-default="store.setDefaultPreset($event)"
+          @set-default="setDefaultPreset"
         />
         <AcuIconButton
           icon="fa-solid fa-plus"
@@ -52,17 +52,21 @@
           />
         </AcuFormRow>
 
-        <AcuFormRow label="Hết thời gian chờ (giây)" hint="Mặc định 300 giây; một yêu cầu vượt quá thời hạn này được coi là lỗi và dùng số lần thử lại của chức năng hiện tại.">
+        <AcuFormRow label="Hết thời gian chờ (giây)" hint="Mặc định 300 giây; hết thời gian chờ tính là thất bại và thử lại theo số lần đã đặt.">
           <AcuInput v-model="activeDraft.requestTimeoutSeconds" type="number" :min="1" :step="1" />
         </AcuFormRow>
 
+        <AcuFormRow label="Gọi công cụ API">
+          <AcuToggle v-model="activeDraft.contextToolTransportEnabled" aria-label="Gọi công cụ API" data-acu-api-context-tool-toggle="1" />
+        </AcuFormRow>
+
         <template v-if="activeConnectionMode === 'custom'">
-          <AcuFormRow label="Gửi qua kênh SillyTavern" hint="Mặc định bật, do backend SillyTavern chuyển tiếp; khi tắt, plugin kết nối thẳng tới endpoint của preset, endpoint phải cho phép CORS. Nhật ký chạy cho biết kênh thực tế, hãy kiểm tra quyền riêng tư trước khi chia sẻ.">
+          <AcuFormRow label="Gửi qua kênh SillyTavern" hint="Mặc định bật, chuyển tiếp qua SillyTavern ổn định hơn; khi tắt cơ sở dữ liệu sẽ kết nối thẳng, một số địa chỉ có thể không kết nối được (nhật ký chạy cho biết kênh thực tế, hãy kiểm tra quyền riêng tư trước khi chia sẻ).">
             <AcuToggle v-model="activeDraft.sendViaTavern" aria-label="Gửi qua kênh SillyTavern" />
           </AcuFormRow>
           <AcuFormRow
             label="Giao thức API"
-            hint="Kết nối trực tiếp gọi /chat/completions, /responses, /messages hoặc /interactions theo giao thức đã chọn. Kênh SillyTavern dùng bộ chuyển đổi giao thức của host. Với endpoint thuần gốc, «Tải mô hình» có thể thất bại, hãy nhập tên mô hình thủ công."
+            hint="Khi kết nối thẳng sẽ gửi theo định dạng đã chọn; nếu “Lấy danh sách mô hình” thất bại, có thể tự điền tên mô hình."
           >
             <AcuSelect
               :options="customApiFormatOptions"
@@ -152,14 +156,14 @@
         v-if="activeConnectionMode === 'custom'"
         class="acu-api-config-panel__editor-section"
       >
-        <AcuFormRow label="Tham số body bổ sung" hint="SillyTavern custom_include_body, nhập YAML object, sẽ được gộp vào body yêu cầu mô hình cuối cùng.">
+        <AcuFormRow label="Tham số body bổ sung" hint="Mục nâng cao: tham số tùy chỉnh thêm vào yêu cầu, không rõ thì để trống.">
           <AcuTextarea
             v-model="activeDraft.bodyParams"
             :rows="3"
             placeholder="response_format:&#10;  type: json_object&#10;top_k: 50"
           />
         </AcuFormRow>
-        <AcuFormRow label="Tham số body loại trừ" hint="Được chuyển thành SillyTavern custom_exclude_body, xóa các trường chỉ định khỏi body yêu cầu mô hình cuối cùng.">
+        <AcuFormRow label="Tham số body loại trừ" hint="Mục nâng cao: tham số tùy chỉnh loại khỏi yêu cầu, không rõ thì để trống.">
           <AcuTextarea
             v-model="activeDraft.excludeBodyParams"
             :rows="2"
@@ -168,7 +172,7 @@
         </AcuFormRow>
         <AcuFormRow
           label="Xử lý hậu kỳ prompt"
-          hint="Chỉ có hiệu lực với kênh SillyTavern, mặc định gộp các lượt nói liên tiếp cùng vai trò (gồm công cụ). Kết nối trực tiếp của plugin giữ nguyên thứ tự tin nhắn, không gộp, hỗ trợ công cụ và giữ vai trò system."
+          hint="Chỉ có hiệu lực khi chuyển tiếp qua SillyTavern, mặc định gộp các tin nhắn liên tiếp cùng vai trò; không rõ thì để mặc định."
         >
           <AcuSelect
             :options="promptPostProcessingOptions"
@@ -178,7 +182,7 @@
             @update:model-value="setPromptPostProcessing"
           />
         </AcuFormRow>
-        <AcuFormRow label="Header yêu cầu bổ sung" hint="Mỗi dòng một Header: Value, được thêm vào header yêu cầu.">
+        <AcuFormRow label="Header yêu cầu bổ sung" hint="Mục nâng cao: thêm header yêu cầu tùy chỉnh, mỗi dòng một cái, không rõ thì để trống.">
           <AcuTextarea
             v-model="activeDraft.requestHeaders"
             :rows="2"
@@ -219,13 +223,11 @@ import {
   applyConnectionMode,
   connectionModeFromDraft,
   createEmptyApiPresetDraft,
+  setApiPresetDraftPromptPostProcessing,
+  setApiPresetDraftCustomApiFormat,
   type ApiPresetDraft,
   type ConnectionMode,
 } from "../composables/useApiPresetManagement";
-import {
-  normalizeCustomApiFormat_ACU,
-  normalizePromptPostProcessing_ACU,
-} from "../../service/settings/api-preset-service";
 import { useUiCloseGuard } from "../composables/useUiCloseGuard";
 import { apiCopy } from "../copy/api-copy";
 import {
@@ -274,32 +276,13 @@ const connectionModeOptions: AcuSegmentedOption[] = [
   { value: "custom", label: "Tùy chỉnh" },
   { value: "tavern", label: "Preset SillyTavern" },
 ];
-// 选项与 SillyTavern「提示词后处理」下拉一致；默认 merge_tools。
+// UI 只暴露五个语义；*_tools 由请求出口按实际工具流量自动派生。
 const promptPostProcessingOptions: AcuSelectOption[] = [
   { value: "", label: "Chưa chọn" },
-  {
-    value: "merge_tools",
-    label: "Gộp các lượt nói liên tiếp cùng vai trò (gồm công cụ)",
-    group: "With Tools",
-  },
-  {
-    value: "semi_tools",
-    label: "Bán nghiêm ngặt (buộc vai trò luân phiên) (gồm công cụ)",
-    group: "With Tools",
-  },
-  {
-    value: "strict_tools",
-    label: "Nghiêm ngặt (buộc vai trò luân phiên, người dùng trước) (gồm công cụ)",
-    group: "With Tools",
-  },
-  { value: "merge", label: "Gộp các lượt nói liên tiếp cùng vai trò", group: "No Tools" },
-  { value: "semi", label: "Bán nghiêm ngặt (buộc vai trò luân phiên)", group: "No Tools" },
-  {
-    value: "strict",
-    label: "Nghiêm ngặt (buộc vai trò luân phiên, người dùng trước)",
-    group: "No Tools",
-  },
-  { value: "single", label: "Một tin nhắn người dùng duy nhất (không công cụ)" },
+  { value: "merge_tools", label: "Gộp các lượt nói liên tiếp cùng vai trò" },
+  { value: "semi", label: "Bán nghiêm ngặt (buộc vai trò luân phiên)" },
+  { value: "strict", label: "Nghiêm ngặt (buộc vai trò luân phiên, người dùng trước)" },
+  { value: "single", label: "Một tin nhắn người dùng duy nhất" },
 ];
 // 接口协议选项（对齐 TT 主 API 四个「自定义」选项，custom_api_format 契约）；值集合以
 // api-preset-service 的 CUSTOM_API_FORMAT_VALUES_ACU 为唯一来源，此处只补人类可读标签。
@@ -371,7 +354,17 @@ function startCreateDraft(): void {
 }
 
 function selectPreset(name: string): void {
-  store.setActivePresetForCurrentChat(name);
+  const ok = store.setActivePresetForCurrentChat(name);
+  if (!ok) {
+    toast.error(store.lastWriteError || "Chuyển preset API của cuộc trò chuyện hiện tại thất bại.", { muteable: false });
+  }
+}
+
+function setDefaultPreset(name: string): void {
+  const ok = store.setDefaultPreset(name);
+  if (!ok) {
+    toast.error(store.lastWriteError || "Đặt preset API mặc định thất bại.", { muteable: false });
+  }
 }
 
 async function deletePreset(name: string): Promise<void> {
@@ -382,7 +375,10 @@ async function deletePreset(name: string): Promise<void> {
     confirmVariant: "danger",
   });
   if (!confirmed) return;
-  store.deletePreset(name);
+  const ok = store.deletePreset(name);
+  if (!ok) {
+    toast.error(store.lastWriteError || "Xóa preset API thất bại.", { muteable: false });
+  }
 }
 
 function presetMeta(preset: AcuV2ApiPreset): string {
@@ -420,13 +416,15 @@ function saveActiveDraft(): void {
   const preset = apiPresetFromDraft(activeDraft);
   const ok = store.savePreset(preset, activeDraftOriginalName.value);
   if (!ok) {
-    activeDraftError.value = "Lưu preset thất bại.";
+    activeDraftError.value = store.lastWriteError || "Lưu preset thất bại.";
+    toast.error(activeDraftError.value, { muteable: false });
     return;
   }
   if (formMode.value === "create") {
     const activateOk = store.setActivePresetForCurrentChat(preset.name);
     if (!activateOk) {
-      activeDraftError.value = "Đã lưu preset nhưng chuyển sang preset của cuộc trò chuyện hiện tại thất bại.";
+      activeDraftError.value = store.lastWriteError || "Đã lưu preset nhưng chuyển sang preset của cuộc trò chuyện hiện tại thất bại.";
+      toast.error(activeDraftError.value, { muteable: false });
       return;
     }
   }
@@ -442,13 +440,12 @@ function setActiveConnectionMode(value: string): void {
 }
 
 function setPromptPostProcessing(value: string): void {
-  activeDraft.promptPostProcessing =
-    normalizePromptPostProcessing_ACU(value);
+  setApiPresetDraftPromptPostProcessing(activeDraft, value);
   activeDraftSavedAt.value = null;
 }
 
 function setCustomApiFormat(value: string): void {
-  activeDraft.customApiFormat = normalizeCustomApiFormat_ACU(value);
+  setApiPresetDraftCustomApiFormat(activeDraft, value);
   activeDraftSavedAt.value = null;
 }
 

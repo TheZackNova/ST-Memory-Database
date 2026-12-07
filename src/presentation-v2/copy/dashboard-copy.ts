@@ -5,10 +5,10 @@ export const dashboardCopy = {
   panels: {
     healthTitle: "Tổng quan hoạt động",
     healthDescription:
-      "Hiển thị trạng thái của cuộc trò chuyện hiện tại và các chức năng đã bật. Chỉ những mục được đánh dấu \"Cần xử lý\" mới ảnh hưởng đến việc sử dụng; mục chưa bật hoặc đang chờ chuẩn bị thường không cần thao tác.",
+      "Ở đây hiển thị cuộc trò chuyện hiện tại và các chức năng đã bật có bình thường không. Chỉ mục được đánh dấu “Cần xử lý” mới ảnh hưởng đến việc dùng; “Chưa bật” hoặc “Chờ chuẩn bị” thì không cần để ý.",
     togglesTitle: "Công tắc",
     togglesDescription:
-      "Cài đặt cơ bản: các chức năng có thể bật/tắt bất cứ lúc nào trong cuộc trò chuyện hiện tại. Cài đặt nâng cao: thay đổi có thể ảnh hưởng đến hoạt động của cơ sở dữ liệu, hãy sửa cẩn thận.",
+      "Cài đặt cơ bản: bật tắt lúc nào cũng được; Cài đặt nâng cao: chỉnh có thể ảnh hưởng việc chạy, cần sửa thận trọng.",
   },
   groups: {
     ariaLabel: "Chuyển nhóm công tắc",
@@ -22,7 +22,7 @@ export const dashboardCopy = {
   storage: {
     sectionLabel: "Chế độ lưu trữ",
     description:
-      "Chọn cách lưu dữ liệu bảng. Chuyển đổi sẽ đặt lại prompt điền bảng. Khi điền bảng bất thường, có thể chuyển về chế độ cũ để kiểm tra.",
+      "Chọn chế độ lưu trữ dữ liệu bảng. Sau khi chuyển, prompt điền bảng sẽ khôi phục về mặc định; nếu điền bảng bất thường có thể chuyển lại chế độ cũ để kiểm tra.",
     modeLabel(mode: StorageMode): string {
       return mode === "sqlite" ? "SQLite" : "JSON gốc";
     },
@@ -45,7 +45,7 @@ export const dashboardCopy = {
     title: "API",
     action: "Cấu hình API",
     unavailableBadge: "Không khả dụng",
-    unavailableSummary: "Plugin chưa lấy được giao diện chạy phía SillyTavern, không thể xác nhận trạng thái API hiện tại.",
+    unavailableSummary: "Cơ sở dữ liệu chưa kết nối được SillyTavern, không thể xác nhận trạng thái API hiện tại.",
     unconfiguredBadge: "Chưa cấu hình",
     configuredBadge: "Đã cấu hình",
     tavernPresetLabel(name: string): string {
@@ -77,10 +77,10 @@ export const dashboardCopy = {
     title: "Cập nhật bảng",
     noChatBadge: "Chưa nạp cuộc trò chuyện",
     noChatSummary:
-      "Hiện chưa nạp cuộc trò chuyện SillyTavern nào, tạm thời không thể đọc bảng cơ sở dữ liệu tương ứng hay tính tầng cập nhật tự động.",
+      "Bạn chưa mở cửa sổ trò chuyện nào nên không đọc được bảng.",
     notLoadedBadge: "Chờ chuẩn bị",
     notLoadedSummary(totalAi: number): string {
-      return `Cuộc trò chuyện hiện tại chưa nạp bảng cơ sở dữ liệu. Sau lần điền bảng đầu tiên hoặc khi khởi tạo, trạng thái cập nhật sẽ tự hiển thị ở đây; hiện đã có ${totalAi} phản hồi AI.`;
+      return `Cuộc trò chuyện hiện tại chưa dựng xong bảng, sau lần điền bảng đầu tiên ở đây sẽ hiển thị trạng thái cập nhật; hiện đã có ${totalAi} phản hồi AI.`;
     },
     updateSettingsAction: "Xem bàn làm việc điền bảng",
     statusAction: "Xem trạng thái bảng",
@@ -96,8 +96,8 @@ export const dashboardCopy = {
     },
     overdueSummary(issueCount: number, detail: string): string {
       return detail
-        ? `${issueCount} bảng đã đủ điều kiện cập nhật tự động, sẽ tiếp tục được xử lý trong lần điền bảng hoặc kiểm tra thủ công sau: ${detail}.`
-        : `${issueCount} bảng đã đủ điều kiện cập nhật tự động, sẽ tiếp tục được xử lý trong lần điền bảng hoặc kiểm tra thủ công sau.`;
+        ? `Đã có ${issueCount} bảng đến lúc cần cập nhật, lần điền bảng sau sẽ tiếp tục cập nhật: ${detail}.`
+        : `Đã có ${issueCount} bảng đến lúc cần cập nhật, lần điền bảng sau sẽ tiếp tục cập nhật.`;
     },
     okBadge: "Bình thường",
     okSummary(
@@ -128,12 +128,12 @@ export const dashboardCopy = {
     disabledBadge: "Chưa bật",
     noTemplatesSummary(sqlEnabled: boolean): string {
       return sqlEnabled
-        ? "Chế độ lưu trữ hiện tại là SQLite, chưa nạp mẫu bảng. Trước lần điền bảng đầu tiên, hãy xác nhận mẫu đã được bổ sung thông tin cấu trúc bảng SQL."
-        : "Chế độ lưu trữ hiện tại là JSON gốc, chưa nạp mẫu bảng. Khi tiếp tục dùng JSON gốc thì không cần xử lý thông tin mẫu SQL.";
+        ? "Hiện là chế độ SQLite nhưng chưa tải mẫu bảng. Trước lần điền bảng đầu tiên, hãy xác nhận mẫu bảng có cú pháp SQL."
+        : "Hiện là chế độ JSON gốc nhưng chưa tải mẫu bảng. Tiếp tục dùng JSON gốc thì không cần xóa cú pháp SQL.";
     },
     looksSqlBadge: "Gợi ý cho nhà phát triển",
     looksSqlSummary(ddlCount: number, total: number): string {
-      return `Chế độ lưu trữ hiện tại là JSON gốc, kiểm tra của nhà phát triển phát hiện ${ddlCount}/${total} bảng chứa thông tin cấu trúc SQL. Nếu muốn dùng SQLite, hãy chọn \"SQLite\" trong cài đặt nâng cao; khi tiếp tục dùng JSON gốc thường không cần xử lý.`;
+      return `Hiện là chế độ JSON gốc nhưng mẫu bảng có ${ddlCount}/${total} bảng chứa cú pháp SQL. Muốn đổi sang chế độ SQLite thì có thể chuyển; tiếp tục dùng JSON gốc thì không cần để ý.`;
     },
     nativeModeBadge: "JSON gốc",
     nativeModeSummary(total: number): string {
@@ -145,11 +145,11 @@ export const dashboardCopy = {
     },
     missingDdlBadge: "Mẫu chưa phù hợp",
     missingDdlSummary(count: number, total: number, names: string): string {
-      return `Chế độ lưu trữ hiện tại là SQLite, nhưng ${count}/${total} bảng chưa phải mẫu SQL đầy đủ: ${names}. Các bảng này có thể không lưu đúng vào SQLite, hãy vào \"Mẫu bảng\" bổ sung thông tin cấu trúc bảng SQL, hoặc chuyển về JSON gốc.`;
+      return `Hiện là chế độ SQLite nhưng có ${count}/${total} bảng cú pháp SQL chưa đầy đủ: ${names}. Hãy vào “Bàn điền bảng → Preset mẫu bảng → Mở trình chỉnh sửa bảng trực quan” để bổ sung, hoặc chuyển lại JSON gốc.`;
     },
     invalidDdlBadge: "Mẫu không phù hợp",
     invalidDdlSummary(count: number, total: number, names: string): string {
-      return `Chế độ lưu trữ hiện tại là SQLite, nhưng thông tin cấu trúc bảng SQL của ${count}/${total} bảng không khớp với tiêu đề bảng: ${names}. Điều này có thể khiến ghi dữ liệu thất bại, hãy chỉnh lại mẫu trước.`;
+      return `Hiện là chế độ SQLite nhưng có ${count}/${total} bảng có cú pháp SQL không khớp tiêu đề bảng: ${names}, có thể gây ghi thất bại, hãy hiệu chỉnh mẫu trước.`;
     },
     templateMatchBadge: "Mẫu phù hợp",
     templateMatchSummary(total: number): string {
@@ -160,7 +160,7 @@ export const dashboardCopy = {
     title: "Vector giao hỏa",
     configureAction: "Đến chế độ điền bảng",
     disabledBadge: "Chưa bật",
-    disabledSummary: "Chế độ điền bảng hiện tại không dùng truy hồi vector, không cần cấu hình dịch vụ vector.",
+    disabledSummary: "Chế độ điền bảng hiện tại không dùng dịch vụ vector, không cần cấu hình.",
     incompleteBadge: "Cấu hình chưa đầy đủ",
     incompleteSummary(errors: string[]): string {
       return errors.length
@@ -169,15 +169,15 @@ export const dashboardCopy = {
     },
     configuredBadge: "Đã cấu hình",
     configuredSummary:
-      "Chế độ điền bảng hiện tại dùng truy hồi vector, dịch vụ vector hóa bắt buộc đã được cấu hình đầy đủ.",
+      "Chế độ điền bảng hiện tại cần dịch vụ vector, dịch vụ vector đã cấu hình đầy đủ.",
     readFailedBadge: "Đọc thất bại",
     readFailedSummary(message: string): string {
       return `Đọc cấu hình vector giao hỏa thất bại: ${message}.`;
     },
-    readFailedFallback: "Hãy vào bàn làm việc điền bảng để kiểm tra lại cấu hình dịch vụ vector",
-    missingEmbeddingEndpoint: "Thiếu \"URL vector hóa\"",
-    missingEmbeddingModel: "Thiếu \"Tên mô hình vector hóa\"",
-    rerankPairRequired: "\"URL rerank\" và \"Tên mô hình rerank\" cần điền cùng lúc, hoặc cùng để trống",
+    readFailedFallback: "Vui lòng vào “Chế độ điền bảng” kiểm tra lại cấu hình dịch vụ vector",
+    missingEmbeddingEndpoint: "Thiếu “Embedding → URL”",
+    missingEmbeddingModel: "Thiếu “Embedding → Tên mô hình”",
+    rerankPairRequired: "“Rerank → URL” và “Rerank → Tên mô hình” phải điền đủ thành cặp (bắt buộc với chế độ bảng vector).",
   },
   logs: {
     title: "Nhật ký chạy",
@@ -199,13 +199,13 @@ export const dashboardCopy = {
     ): string {
       return `${reason} Phiên giao diện lần này tích lũy ${errorCount} dòng Error, ${warnCount} dòng Warn, dòng gần nhất đến từ ${tag}.`;
     },
-    apiIssue: "Nhật ký gần đây chỉ ra vấn đề về cấu hình hoặc kết nối API, yêu cầu điền bảng có thể chưa được gửi thành công.",
+    apiIssue: "Lỗi gần đây chỉ ra vấn đề cấu hình hoặc kết nối API, yêu cầu điền bảng có thể chưa được gửi.",
     outputFormatIssue:
-      "Nhật ký gần đây chỉ ra vấn đề định dạng đầu ra của điền bảng, nội dung mô hình trả về có thể chưa được nhận là chỉnh sửa bảng hợp lệ.",
-    commandParseIssue: "Nhật ký gần đây chỉ ra vấn đề phân tích lệnh điền bảng, một số chỉnh sửa có thể chưa được áp dụng.",
+      "Lỗi gần đây chỉ ra vấn đề định dạng đầu ra điền bảng, nội dung AI trả về không được nhận là lệnh sửa bảng hợp lệ.",
+    commandParseIssue: "Lỗi gần đây chỉ ra vấn đề phân tích lệnh điền bảng, có thể một số thay đổi chưa có hiệu lực.",
     sqlIssue:
-      "Nhật ký gần đây chỉ ra vấn đề về SQL hoặc cấu trúc bảng, hãy kiểm tra mẫu bảng, tên cột và prompt điền bảng SQL.",
-    saveIssue: "Nhật ký gần đây chỉ ra lỗi lưu, bảng có thể đã tạo thay đổi nhưng chưa ghi lại vào lịch sử trò chuyện.",
+      "Lỗi gần đây chỉ ra vấn đề cú pháp SQL hoặc cấu trúc bảng, hãy kiểm tra mẫu bảng, tên cột và prompt điền bảng SQL.",
+    saveIssue: "Lỗi gần đây chỉ ra lưu thất bại, bảng đã được sửa nhưng chưa lưu được vào lịch sử trò chuyện.",
     genericError: "Nhật ký chạy có lỗi, hãy vào công cụ nâng cao để xem chi tiết.",
     genericWarning: "Nhật ký chạy có cảnh báo, hãy vào công cụ nâng cao để xác nhận có cần xử lý hay không.",
   },
@@ -215,30 +215,31 @@ export const dashboardCopy = {
     pendingInitial: "Chờ khởi tạo",
   },
   toggles: {
+    takeover: { label: "Bật cơ sở dữ liệu tiếp quản", description: "Công tắc tổng của cơ sở dữ liệu. Khi tắt sẽ tạm dừng mọi chức năng và giữ nguyên cấu hình." },
     autoUpdate: {
       label: "Cập nhật tự động",
       description:
-        "Mặc định bật. Sau khi tắt cần cập nhật bảng thủ công. Chỉ nên tắt khi thử nghiệm hoặc chơi tự do.",
+        "Mặc định bật. Khi tắt sẽ không tự cập nhật được, chỉ cập nhật bảng thủ công.",
     },
     silentMode: {
       label: "Chế độ im lặng",
       description:
-        "Mặc định tắt. Khi bật sẽ không hiện bất kỳ bong bóng thông báo nào (kể cả lỗi và tiến độ), hộp xác nhận và hộp nhập vẫn hiện như thường; lỗi vẫn được ghi vào nhật ký.",
+        "Mặc định tắt. Khi bật sẽ không hiện bất kỳ hộp thoại nào nữa, lỗi chỉ ghi vào nhật ký.",
     },
     desktopPet: {
       label: "Thú cưng màn hình",
       description:
-        "Mặc định bật. Thú cưng màn hình sẽ chảy nước miếng khi làm việc, thông báo hiện thành bong bóng bên cạnh nó và có thể kéo để đặt chỗ; khi tắt, bong bóng trở về góc trên bên phải.",
+        "Mặc định bật. Khi bật, hộp thông báo sẽ hiện cạnh thú cưng màn hình.",
     },
     deskPetJokes: {
       label: "Chèn truyện cười nhạt",
       description:
-        "Mặc định bật. Khi thú cưng màn hình rảnh hoặc giữa các lượt thông báo luân phiên sẽ chèn truyện cười nhạt; khi tắt sẽ không còn xuất hiện.",
+        "Mặc định bật. Khi rảnh, thú cưng màn hình sẽ chèn truyện cười nhạt.",
     },
     deskPetRealWork: {
       label: "Hiển thị nội dung công việc thật",
       description:
-        "Mặc định tắt. Khi bật, bong bóng hiển thị trực tiếp thông báo và tiến độ tác vụ hiện tại, không còn dùng từ trạng thái \"Đang XXXX…\"; có hiệu lực cả khi tắt thú cưng màn hình, nội dung giống phần chi tiết trước đây phải bấm để mở rộng.",
+        "Mặc định tắt. Khi bật, hộp thoại hiển thị thẳng tiến độ tác vụ bình thường, không còn hiện từ trạng thái “Đang XXXX…”.",
     },
     zeroTk: {
       label: "Chế độ chiếm 0TK",
@@ -247,25 +248,25 @@ export const dashboardCopy = {
     streaming: {
       label: "Bật xuất streaming",
       description:
-        "Khi bật, việc tạo văn bản hỗ trợ streaming sẽ trả về dần khi đang tạo; khi tắt sẽ chờ kết quả đầy đủ rồi mới trả về.",
+        "Khi bật sẽ tạo theo streaming; khi tắt sẽ xuất toàn bộ kết quả một lần.",
     },
     continuation: {
       label: "Viết tiếp thông minh",
-      description: "Chức năng thủ công. Thay bạn tự động gửi prompt, AI viết tiếp liên tục dựa theo nội dung.",
+      description: "Chức năng thủ công. Tự gửi prompt thay bạn để AI viết tiếp liên tục.",
     },
     worldSimulation: {
       label: "Mô phỏng thế giới",
-      description: "Kiểm toán sổ cái suy diễn, kế hoạch giai đoạn và bằng chứng, rồi sau khi xác nhận sẽ ghi các tín hiệu ngoài cảnh có thể cảm nhận được vào nội dung chính.",
+      description: "Tự suy diễn các thay đổi hậu trường mà nhân vật chính không thấy, sau khi xác nhận có thể đưa các tín hiệu bên ngoài mà nhân vật nhận ra vào nội dung chính.",
     },
     externalImport: {
       label: "Nhập từ bên ngoài",
       description:
-        "Chức năng thủ công. Nhanh chóng chuyển tiểu thuyết TXT thành các mục sổ thế giới chưa tinh chỉnh, tiện cho việc làm thẻ nhân vật.",
+        "Chức năng thủ công. Chuyển TXT thành mục sổ thế giới, tiện làm thẻ nhân vật.",
     },
     contentReplace: {
       label: "Thay thế nội dung chính",
       description:
-        "Mặc định tắt. Khi bật, sau mỗi lượt tạo nội dung chính sẽ tự động kiểm tra và tối ưu nội dung phản hồi của AI.",
+        "Mặc định tắt. Khi bật, mỗi lượt sau khi tạo xong nội dung chính sẽ tự kiểm tra và tối ưu phản hồi AI.",
     },
   },
   templatePreset: {

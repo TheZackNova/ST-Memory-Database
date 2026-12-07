@@ -16,11 +16,21 @@ const h = vi.hoisted(() => ({
 vi.mock('../../../src/data/gateways/chat-gateway', () => ({
   getChatArray_ACU: () => h.chat,
   saveChatToHost_ACU: h.save,
+
+  saveChatToHostCoalesced_ACU: h.save,
+
+  openChatSaveCoalescing_ACU: vi.fn(),
+
+  closeChatSaveCoalescing_ACU: vi.fn(),
+
+  forceFlushChatSave_ACU: vi.fn(async () => {}),
   saveChatToHostStrict_ACU: h.strictSave,
 }));
 vi.mock('../../../src/data/storage/chat-history', () => ({
   getChatScopedConfigContainer_ACU: () => h.container,
+  getChatScopedConfigField_ACU: (_chat: unknown[], field: string) => h.container?.[field],
   peekChatScopedConfigContainer_ACU: () => h.container,
+  peekChatScopedConfigField_ACU: (_chat: unknown[], field: string) => h.container?.[field],
   getActiveChatStorageIdentity_ACU: () => 'test-chat',
   normalizeChatScopedConfigContainer_ACU: (value: any) => JSON.parse(JSON.stringify(value || { version: 1 })),
   setChatScopedConfigContainer_ACU: (_chat: any[], value: any) => { h.container = value; },
@@ -63,7 +73,11 @@ vi.mock('../../../src/service/vector/summary-vector-index-archive-service', () =
 }));
 
 import { disableFlightMode_ACU, enableFlightMode_ACU } from '../../../src/service/flight-mode/flight-mode-transition';
-import { ensureCurrentChatFillModeRecorded_ACU, setCurrentChatFillMode_ACU } from '../../../src/service/fill-mode/fill-mode-chat-switch';
+import {
+  ensureCurrentChatFillModeRecorded_ACU,
+  promoteCurrentChatFillModeForPlotPreset_ACU,
+  setCurrentChatFillMode_ACU,
+} from '../../../src/service/fill-mode/fill-mode-chat-switch';
 import { resolveCurrentChatFillMode_ACU } from '../../../src/service/fill-mode/fill-mode-chat-record';
 
 function chronicleTemplate() {
@@ -123,19 +137,19 @@ describe('flight-mode-transition', () => {
 
   it('启用后记录协调层派生的真实 key，而非占位常量', async () => {
     h.commit.mockImplementation(async () => {
-      h.tableData.sheet_da_zong_jie = { name: '大总结', content: [['row_id', '总结']] };
+      h.tableData.sheet_bang_tom_tat_lon = { name: 'Bảng tóm tắt lớn', content: [['row_id', 'Tóm tắt']] };
       return { saved: true, mode: 'v2_commit' };
     });
 
     await enableFlightMode_ACU();
 
-    expect(h.container.flightModeByIsolationKey[''].bigSummarySheetKey).toBe('sheet_da_zong_jie');
+    expect(h.container.flightModeByIsolationKey[''].bigSummarySheetKey).toBe('sheet_bang_tom_tat_lon');
     expect(h.container.flightModeByIsolationKey[''].archive).toMatchObject({
       templateScopeWasAbsent: true,
       chronicleExportConfig: { entryType: 'keyword', extraIndexEnabled: true },
       templateScope: { templateStr: JSON.stringify(chronicleTemplate()), presetName: '预设' },
     });
-    expect(h.setLock).toHaveBeenCalledWith('sheet_da_zong_jie', false);
+    expect(h.setLock).toHaveBeenCalledWith('sheet_bang_tom_tat_lon', false);
 
     // 缺标记旧会话通过正式补记入口固定模式，不把推断当作已保存。
     h.container = null;
@@ -278,7 +292,7 @@ describe('flight-mode-transition', () => {
   it('兼容旧归档缺少 templateScope 时，从当前启用态模板移除大总结并恢复纪要配置', async () => {
     const enabledTemplate = chronicleTemplate() as any;
     enabledTemplate.sheet_chronicle.exportConfig = { entryType: 'constant', extraIndexEnabled: false };
-    enabledTemplate.sheet_da_zong_jie = { name: '大总结', content: [['row_id', '总结'], ['1', '阶段总结']] };
+    enabledTemplate.sheet_da_zong_jie = { name: 'Bảng tóm tắt lớn', content: [['row_id', 'Tóm tắt'], ['1', '阶段总结']] };
     h.scopeState = { templateStr: JSON.stringify(enabledTemplate), presetName: '飞行模式模板' };
     h.container = { version: 1, flightMode: {
       enabled: true, hiddenRowIds: ['1'], bigSummarySheetKey: 'sheet_da_zong_jie',
@@ -309,5 +323,110 @@ describe('flight-mode-transition', () => {
       error: expect.stringContaining('thiếu bản lưu trữ mẫu trước khi bật có thể kiểm chứng'),
     });
     expect(h.commit).not.toHaveBeenCalled();
+  });
+
+  it('注入剧情推进预设时：向量和经典切换为 llm，交火和 llm 保持不变', async () => {
+    // 1. 向量模式 -> llm
+    h.container = { version: 1, fillModeByIsolationKey: { '': { mode: 'vector', recordedAt: 1 } } };
+    await expect(promoteCurrentChatFillModeForPlotPreset_ACU()).resolves.toEqual({ ok: true, mode: 'llm', changed: true });
+    expect(h.container.fillModeByIsolationKey[''].mode).toBe('llm');
+
+    // 2. 交火模式 -> 不管（不保存也不降级）
+    h.strictSave.mockClear();
+    h.commit.mockClear();
+    h.container = { version: 1, fillModeByIsolationKey: { '': { mode: 'crossfire', recordedAt: 2 } } };
+    await expect(promoteCurrentChatFillModeForPlotPreset_ACU()).resolves.toEqual({ ok: true, mode: 'crossfire', changed: false });
+    expect(h.container.fillModeByIsolationKey[''].mode).toBe('crossfire');
+    expect(h.strictSave).not.toHaveBeenCalled();
+    expect(h.commit).not.toHaveBeenCalled();
+
+    // 3. 已是 llm -> 保持不变
+    h.container = { version: 1, fillModeByIsolationKey: { '': { mode: 'llm', recordedAt: 3 } } };
+    await expect(promoteCurrentChatFillModeForPlotPreset_ACU()).resolves.toEqual({ ok: true, mode: 'llm', changed: false });
+    expect(h.strictSave).not.toHaveBeenCalled();
+
+    // 4. 经典模式（常规未改模板）-> 停用飞行模式并切换为 llm
+    h.container = {
+      version: 1,
+      fillModeByIsolationKey: { '': { mode: 'classic', recordedAt: 4 } },
+      flightMode: {
+        enabled: true,
+        hiddenRowIds: ['1'],
+        bigSummarySheetKey: 'sheet_da_zong_jie',
+        archive: {
+          templateScope: { templateStr: JSON.stringify(chronicleTemplate()), presetName: '预设' },
+        },
+      },
+    };
+    await expect(promoteCurrentChatFillModeForPlotPreset_ACU()).resolves.toEqual({ ok: true, mode: 'llm', changed: true });
+    expect(h.commit).toHaveBeenCalledOnce();
+    expect(h.container.flightModeByIsolationKey['']).toMatchObject({ enabled: false, hiddenRowIds: [] });
+    expect(h.container.fillModeByIsolationKey[''].mode).toBe('llm');
+  });
+
+  it('注入剧情推进预设时：角色卡先注入不含大总结的新模板后，从经典切 llm 保留新模板不被旧归档覆盖', async () => {
+    const cardTemplate = {
+      mate: { type: 'chatSheets', version: 1 },
+      sheet_chronicle: { uid: 'sheet_chronicle', name: '纪要表', content: [['row_id', '纪要'], ['1', '开局']] },
+      sheet_role: { uid: 'sheet_role', name: '角色表', content: [['row_id', '姓名'], ['1', '主角']] },
+    };
+    h.scopeState = { templateStr: JSON.stringify(cardTemplate), presetName: '角色卡模板' };
+    h.tableData = {
+      sheet_chronicle: { name: '纪要表', content: [['row_id', '纪要'], ['1', '开局']] },
+      sheet_role: { name: '角色表', content: [['row_id', '姓名'], ['1', '主角']] },
+    };
+    h.container = {
+      version: 1,
+      fillModeByIsolationKey: { '': { mode: 'classic', recordedAt: 10 } },
+      flightModeByIsolationKey: {
+        '': {
+          enabled: true,
+          hiddenRowIds: [],
+          bigSummarySheetKey: 'sheet_da_zong_jie',
+          archive: {
+            enabledTemplateStr: '{"template":"旧经典模板含大总结"}',
+            templateScope: { templateStr: JSON.stringify(chronicleTemplate()), presetName: '启用前默认模板' },
+          },
+        },
+      },
+    };
+
+    await expect(promoteCurrentChatFillModeForPlotPreset_ACU()).resolves.toEqual({ ok: true, mode: 'llm', changed: true });
+    // 不回滚旧归档模板，仅关闭经典开关并切换填表模式为 llm
+    expect(h.commit).not.toHaveBeenCalled();
+    expect(h.container.flightModeByIsolationKey['']).toMatchObject({ enabled: false, hiddenRowIds: [] });
+    expect(h.container.fillModeByIsolationKey[''].mode).toBe('llm');
+    expect(h.deleteLock).toHaveBeenCalledWith('sheet_da_zong_jie');
+
+    // 若模板修改后仍包含大总结表，则保留 template_scope_changed 安全拦截
+    const editedClassicTemplate = {
+      ...chronicleTemplate(),
+      sheet_da_zong_jie: { uid: 'sheet_da_zong_jie', name: 'Bảng tóm tắt lớn', content: [['row_id', 'Tóm tắt']] },
+    };
+    h.scopeState = { templateStr: JSON.stringify(editedClassicTemplate), presetName: '用户编辑后' };
+    h.tableData = {
+      sheet_chronicle: { name: '纪要表', content: [['row_id'], ['1']] },
+      sheet_da_zong_jie: { name: 'Bảng tóm tắt lớn', content: [['row_id', 'Tóm tắt']] },
+    };
+    h.container = {
+      version: 1,
+      fillModeByIsolationKey: { '': { mode: 'classic', recordedAt: 11 } },
+      flightModeByIsolationKey: {
+        '': {
+          enabled: true,
+          hiddenRowIds: [],
+          bigSummarySheetKey: 'sheet_da_zong_jie',
+          archive: {
+            enabledTemplateStr: '{"template":"旧经典模板含大总结"}',
+            templateScope: { templateStr: JSON.stringify(chronicleTemplate()), presetName: '启用前默认模板' },
+          },
+        },
+      },
+    };
+    await expect(promoteCurrentChatFillModeForPlotPreset_ACU()).resolves.toMatchObject({
+      ok: false,
+      reason: 'template_scope_changed',
+      currentMode: 'classic',
+    });
   });
 });

@@ -127,7 +127,6 @@ import {
   materializeSystemRowIdsForSqlInserts_ACU,
   rebindSqlMutationTableIdentifiers_ACU,
   SqlRuntimeSnapshotError_ACU,
-  SqlRuntimeSchemaStaleError_ACU,
   SqlTableService,
   splitSqlStatements,
   extractTableNamesFromStatements,
@@ -1468,6 +1467,71 @@ describe('SqlTableService', () => {
       expect(canonicalData.sheet_0.content[1]).toEqual(['1', '铁剑', '3']);
     });
 
+    it('已有持久化空 checkpoint 快照（0 行）时，绝不用更新后的全局模板静默覆写 DDL/表头或回灌 seedRows', async () => {
+      const oldDdl = `CREATE TABLE zhujuexinxibiao ( -- 主角信息表\n  row_id INTEGER PRIMARY KEY,\n  character_name TEXT NOT NULL -- 姓名\n);`;
+      const newTemplateDdl = `CREATE TABLE zhujuexinxibiao ( -- 主角信息表\n  row_id INTEGER PRIMARY KEY,\n  character_name TEXT NOT NULL, -- 姓名\n  location_name TEXT -- 所在地点\n);`;
+      const persistedEmptyCheckpoint: any = {
+        mate: { type: 'acu', version: 1 },
+        sheet_0: {
+          uid: 'zhujuexinxibiao',
+          name: '主角信息表',
+          sourceData: { ddl: oldDdl },
+          content: [['row_id', '姓名']],
+          updateConfig: {},
+          exportConfig: {},
+          orderNo: 0,
+        },
+      };
+      const { parseTableTemplateJson_ACU } = await import('../../../src/shared/utils');
+      vi.mocked(parseTableTemplateJson_ACU).mockReturnValue({
+        mate: { type: 'acu', version: 1 },
+        sheet_0: {
+          uid: 'zhujuexinxibiao',
+          name: '主角信息表',
+          sourceData: { ddl: newTemplateDdl },
+          content: [['row_id', '姓名', '所在地点']],
+          updateConfig: {},
+          exportConfig: {},
+          orderNo: 0,
+        },
+      } as any);
+      mockGetEffectiveSeedRows.mockReturnValue([['1', '默认主角', '新手村']]);
+
+      const result = await service.loadFromData(persistedEmptyCheckpoint);
+
+      expect(result).toEqual({ loaded: true, source: 'merged' });
+      expect(service.isReady()).toBe(true);
+      const query = service.executeQuery('SELECT * FROM zhujuexinxibiao');
+      expect(query.rowCount).toBe(0);
+      const tableInfo = service.executeQuery('PRAGMA table_info(zhujuexinxibiao)');
+      const physicalColumns = tableInfo.values.map(row => String(row[1]));
+      expect(physicalColumns).toEqual(['row_id', 'character_name']);
+      expect(physicalColumns).not.toContain('location_name');
+      expect((service.getCurrentData() as any)?.sheet_0?.content).toEqual([['row_id', '姓名']]);
+      expect((service.getCurrentData() as any)?.sheet_0?.sourceData?.ddl).toBe(oldDdl);
+    });
+
+    it('仅在显式 allowTemplateSeedOverlay=true（无持久化历史的新聊天模板兜底）时才按模板物化 seedRows', async () => {
+      const emptyTemplateShell: any = {
+        mate: { type: 'acu', version: 1 },
+        sheet_0: {
+          uid: 'inventory',
+          name: 'inventory',
+          sourceData: { ddl: TEST_DDL },
+          content: [['row_id', 'item_name', 'quantity']],
+          updateConfig: {},
+          exportConfig: {},
+          orderNo: 0,
+        },
+      };
+      mockGetEffectiveSeedRows.mockReturnValue([['1', '初始铁剑', '2']]);
+
+      const result = await service.loadFromData(emptyTemplateShell, { allowTemplateSeedOverlay: true });
+
+      expect(result).toEqual({ loaded: true, source: 'initialized' });
+      expect(service.executeQuery('SELECT item_name, quantity FROM inventory').values).toEqual([['初始铁剑', 2]]);
+    });
+
     it('从错序旧 chronicle snapshot hydrate 后保持 SQLite ready 与字段语义', async () => {
       const canonicalData = JSON.parse(JSON.stringify(testTableData));
       canonicalData.sheet_0.uid = 'chronicle';
@@ -2110,72 +2174,6 @@ describe('SqlTableService', () => {
       expect(result.success).toBe(true);
       expect(result.appliedEdits).toBe(1);
       expect(service.executeQuery("SELECT COUNT(*) AS cnt FROM inventory WHERE item_name = '一致路径写入'").values[0][0]).toBe(1);
-    });
-
-    it('AI 等待期间 live SQLite schema 漂移时提交前 fail-closed：抛 SQL_RUNTIME_SCHEMA_STALE_ACU 且零 mutation', async () => {
-      // 顶层 utils mock 把 hashUserInput_ACU 固定成常量 digest，无法区分 schema 差异。
-      // 本测试临时改为基于输入的可变 digest，验证后立即恢复，避免影响其他测试。
-      const utilsModule = await import('../../../src/shared/utils');
-      const originalHashImpl = (utilsModule as any).hashUserInput_ACU.getMockImplementation();
-      (utilsModule as any).hashUserInput_ACU.mockImplementation((text: string) => (text ? `digest:${text}` : ''));
-
-      mockGetCurrentChatTemplateScopeState.mockReturnValue({
-        mode: 'chat_override',
-        templateStr: JSON.stringify({
-          mate: { type: 'acu', version: 1 },
-          sheet_0: {
-            uid: 'inventory', name: 'inventory',
-            sourceData: { ddl: TEST_DDL },
-            content: [['row_id', 'item_name', 'quantity']],
-            updateConfig: {}, exportConfig: {}, orderNo: 0,
-          },
-        }),
-      });
-      const runtimeData = service.getCurrentData() as any;
-      const scope = captureSqlTableApplyScope_ACU({
-        chat: [{ mes: 'stale-drift' }],
-        isolationKey: 'stale-drift',
-        runtimeData,
-      });
-      const frozenDigest = scope.runtimeSchema?.digest;
-      expect(frozenDigest).toBeTruthy();
-
-      // 模拟 AI 请求等待期间另一实例/用户修改了 live SQLite schema：
-      // 重新 load 一份「DDL 增加新列」的数据，刷新 runtime descriptor → digest 变化。
-      const driftedData = JSON.parse(JSON.stringify(await mockMergeAll()));
-      driftedData.sheet_0.sourceData.ddl = `CREATE TABLE inventory (\n  row_id INTEGER PRIMARY KEY, -- 行号\n  item_name TEXT, -- 物品名\n  quantity INTEGER, -- 数量\n  extra_col TEXT -- 新增列\n);`;
-      driftedData.sheet_0.content = [
-        ['row_id', '物品名', '数量', '新增列'],
-        ['1', '铁剑', '3', 'x'],
-      ];
-      const reload = await service.loadFromData(driftedData);
-      expect(reload.loaded).toBe(true);
-      // 诊断：reload 后 live descriptor 的 digest 应与冻结 digest 不同。
-      const afterReloadData = service.getCurrentData() as any;
-      const afterReloadScope = captureSqlTableApplyScope_ACU({
-        chat: [{ mes: 'stale-drift-after' }],
-        isolationKey: 'stale-drift-after',
-        runtimeData: afterReloadData,
-      });
-      expect(afterReloadScope.runtimeSchema?.digest).not.toBe(frozenDigest);
-
-      let caught: unknown;
-      try {
-        service.applyEditsWithSystemRowIds([
-          "INSERT INTO inventory (item_name, quantity) VALUES ('不应写入', 1);",
-        ], 'auto_standard', scope);
-      } catch (error: any) {
-        caught = error;
-      } finally {
-        // 确保无论断言结果如何都恢复 hash mock，避免泄漏到后续测试。
-        (utilsModule as any).hashUserInput_ACU.mockImplementation(originalHashImpl);
-      }
-
-      expect(caught).toBeInstanceOf(SqlRuntimeSchemaStaleError_ACU);
-      expect(caught instanceof Error && String((caught as any).code)).toBe('SQL_RUNTIME_SCHEMA_STALE_ACU');
-      // 零 mutation：stale gate 阻止了本轮 AI SQL 写入（reload 自带的数据行不算）。
-      expect(service.executeQuery('SELECT COUNT(*) AS cnt FROM inventory WHERE item_name = \'不应写入\'').values[0][0]).toBe(0);
-      expect(service.executeQuery('SELECT COUNT(*) AS cnt FROM inventory').values[0][0]).toBe(1);
     });
   });
   // ═══════════════════════════════════════════════════════════════

@@ -1,7 +1,7 @@
 <template>
   <section class="acu-v2-agent-page">
     <AcuPanelGrid class="acu-v2-agent-page__grid">
-      <AcuPanel title="Sổ thế giới của Agent" description="Quản lý độc lập phạm vi Sổ thế giới, metadata Skill và trạng thái tiếp quản của Agent.">
+      <AcuPanel title="Sổ thế giới của Agent" description="Quản lý phạm vi sổ thế giới mà Agent được dùng, giới thiệu mục (Skill) và công tắc tiếp quản.">
         <WorldbookAgentControlBar
           :agent-control="agentControl"
           @current-worldbook-changed="refreshAll"
@@ -13,6 +13,7 @@
           :names="worldbook.names.value"
           :status="worldbook.status.value"
           :error="worldbook.error.value"
+          @retry="worldbook.refresh()"
           @update:source="onScopeSourceChange"
           @toggle-book="onScopeBookToggle"
         />

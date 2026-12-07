@@ -24,11 +24,11 @@ import {
 } from '../../../../src/service/runtime/plot-runtime/plot-runtime-scope';
 
 describe('plot-runtime-scope', () => {
-  it('规范化角色世界书名称：仅字符串、trim、保序去重与 Unicode 名称', () => {
+  it('角色世界书名称保留原值，只过滤空白并按精确身份去重', () => {
     expect(normalizeLorebookNames_ACU({
       primary: ' Sakura - Neglected Roommate ',
       additional: ['外部导入-', 'Sakura - Neglected Roommate', '  红莉栖の世界书  ', 1, '', null],
-    })).toEqual(['Sakura - Neglected Roommate', '外部导入-', '红莉栖の世界书']);
+    })).toEqual([' Sakura - Neglected Roommate ', '外部导入-', 'Sakura - Neglected Roommate', '  红莉栖の世界书  ']);
   });
 
   it('unknown_chat_init 不构成可靠 scope，隔离为空仍是合法值', () => {
@@ -61,6 +61,39 @@ describe('plot-runtime-scope', () => {
     const summary = summarizePlotRuntimeError_ACU(error);
     expect(summary).toEqual({ category: 'unknown' });
     expect(JSON.stringify(summary)).not.toContain(sensitiveText);
+  });
+
+  it('HTTP/超时/预设缺失/网络错误保留状态码与错误详情，不再抹平为 unknown', () => {
+    expect(summarizePlotRuntimeError_ACU(Object.assign(new Error('API 请求失败: 401 — invalid key'), {
+      name: 'AgentApiHttpError_ACU',
+      status: 401,
+    }))).toMatchObject({
+      category: 'http_error',
+      status: 401,
+      name: 'AgentApiHttpError_ACU',
+      message: expect.stringContaining('401'),
+    });
+
+    expect(summarizePlotRuntimeError_ACU(Object.assign(new Error('API 请求超时（30 秒）'), {
+      name: 'TimeoutError',
+    }))).toMatchObject({
+      category: 'timeout',
+      name: 'TimeoutError',
+    });
+
+    expect(summarizePlotRuntimeError_ACU(Object.assign(new Error('API 预设「剧情」不存在'), {
+      name: 'ApiPresetUnresolvedError_ACU',
+      code: 'API_PRESET_UNRESOLVED',
+    }))).toMatchObject({
+      category: 'preset_unresolved',
+      code: 'API_PRESET_UNRESOLVED',
+    });
+
+    expect(summarizePlotRuntimeError_ACU(new TypeError('Failed to fetch'))).toMatchObject({
+      category: 'network_error',
+      name: 'TypeError',
+      message: 'Failed to fetch',
+    });
   });
 });
 

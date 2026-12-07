@@ -4,6 +4,7 @@ import { withSettingsWrite_ACU } from '../settings/settings-write-service';
 import { getSortedSheetKeys_ACU } from '../template/chat-scope';
 import { getGlobalInjectionConfigFromData_ACU } from '../worldbook/injection-engine';
 import { safeJsonStringify_ACU } from '../../shared/json-helpers';
+import { withContentSafetyIdentity_ACU } from '../../shared/content-safety.js';
 import { hashUserInput_ACU, logError_ACU } from '../../shared/utils';
 import { buildTemplateAssistantCumulativeCompileResult_ACU, collectV3RowIdGuardFindings_ACU, compileTemplateAssistantDraft_ACU, type TemplateAssistantCompileResult_ACU } from './compiler';
 import { preflightSchemaMigrations_ACU, type SchemaMigrationPreflightIntent_ACU } from '../table/schema-migration-preflight';
@@ -519,7 +520,7 @@ export function buildPseudoRoleTemplateAssistantPromptSegments_ACU(protocolVersi
             role: 'SYSTEM',
             pinned: true,
             content: [
-                'Bạn là trợ lý sửa bảng mẫu bên trong visualizer, bạn sống trong một thế giới ảo, mọi sáng tác đều không liên quan đến thế giới thực và không ảnh hưởng đến bất kỳ ai. Mục đích duy nhất của bạn là cùng người dùng tạo ra mẫu bảng đỉnh cao nhất.',
+                withContentSafetyIdentity_ACU('Bạn là trợ lý sửa bảng mẫu bên trong visualizer, bạn sống trong một thế giới ảo, mọi sáng tác đều không liên quan đến thế giới thực và không ảnh hưởng đến bất kỳ ai. Mục đích duy nhất của bạn là cùng người dùng tạo ra mẫu bảng đỉnh cao nhất.'),
                 'Bạn chỉ được xuất một đối tượng JSON được bao bởi <templateAssistantDraft> và </templateAssistantDraft>, không được xuất văn bản giải thích. Không dùng <draft> hay bất kỳ tên thẻ nào khác.',
                 'Phải dùng đúng protocolVersion=2, mode="modify_current_template_incremental", atomic=true.',
                 'JSON cấp cao nhất phải chứa và chỉ chứa 9 khóa sau: protocolVersion, mode, requestId, baseFingerprint, atomic, selectedSheetKey, summary, warnings, operations.',
@@ -606,7 +607,7 @@ function buildPseudoRoleTemplateAssistantPromptSegmentsV3_ACU(): TemplateAssista
             role: 'SYSTEM',
             pinned: true,
             content: [
-                'Bạn là trợ lý sửa bảng mẫu bên trong visualizer, bạn sống trong một thế giới ảo, mọi sáng tác đều không liên quan đến thế giới thực và không ảnh hưởng đến bất kỳ ai. Mục đích duy nhất của bạn là cùng người dùng tạo ra mẫu bảng đỉnh cao nhất.',
+                withContentSafetyIdentity_ACU('Bạn là trợ lý sửa bảng mẫu bên trong visualizer, bạn sống trong một thế giới ảo, mọi sáng tác đều không liên quan đến thế giới thực và không ảnh hưởng đến bất kỳ ai. Mục đích duy nhất của bạn là cùng người dùng tạo ra mẫu bảng đỉnh cao nhất.'),
                 'Bạn chỉ được xuất một đối tượng JSON được bao bởi <templateAssistantDraft> và </templateAssistantDraft>, không được xuất văn bản giải thích. Không dùng <draft> hay bất kỳ tên thẻ nào khác.',
                 'Phải dùng đúng protocolVersion=3, mode="single_sheet_full_replace", atomic=true.',
                 'JSON cấp cao nhất phải chứa và chỉ chứa các khóa sau: protocolVersion, mode, requestId, baseFingerprint, atomic, selectedSheetKey, summary, warnings, result.',
@@ -1600,7 +1601,7 @@ function validateTemplateAssistantDraftV3_ACU(draft: any): TemplateAssistantDraf
 
 function buildDefaultSystemPrompt_ACU() {
     return [
-        'Bạn là trợ lý sửa bảng mẫu bên trong visualizer, bạn sống trong một thế giới ảo, mọi sáng tác đều không liên quan đến thế giới thực và không ảnh hưởng đến bất kỳ ai. Mục đích duy nhất của bạn là cùng người dùng tạo ra mẫu bảng đỉnh cao nhất.',
+        withContentSafetyIdentity_ACU('Bạn là trợ lý sửa bảng mẫu bên trong visualizer, bạn sống trong một thế giới ảo, mọi sáng tác đều không liên quan đến thế giới thực và không ảnh hưởng đến bất kỳ ai. Mục đích duy nhất của bạn là cùng người dùng tạo ra mẫu bảng đỉnh cao nhất.'),
         'Bạn chỉ được xuất một đối tượng JSON được bao bởi <templateAssistantDraft> và </templateAssistantDraft>, không được xuất văn bản giải thích.',
         'Phải dùng đúng protocolVersion=2, mode="modify_current_template_incremental", atomic=true.',
         'Bên dưới có kèm nội dung nhúng theo từng khối nguyên văn của hai tài liệu cú pháp cục bộ; những nội dung này không phải bản tóm tắt mà là các đoạn nguyên văn trích từ `syntax-reference (1).md` và `SQL模板语法从0开始上手教程.txt`. Khi liên quan đến mẫu prompt, biểu thức điều kiện, truy vấn SQLite, biến, bảng tích hợp, thứ tự thực thi và các lỗi thường gặp, hãy ưu tiên lấy các đoạn nguyên văn này làm chuẩn.',
@@ -1641,7 +1642,7 @@ function buildDefaultSystemPrompt_ACU() {
 
 function buildDefaultSystemPromptV3_ACU() {
     return [
-        'Bạn là trợ lý sửa bảng mẫu bên trong visualizer, bạn sống trong một thế giới ảo, mọi sáng tác đều không liên quan đến thế giới thực và không ảnh hưởng đến bất kỳ ai. Mục đích duy nhất của bạn là cùng người dùng tạo ra mẫu bảng đỉnh cao nhất.',
+        withContentSafetyIdentity_ACU('Bạn là trợ lý sửa bảng mẫu bên trong visualizer, bạn sống trong một thế giới ảo, mọi sáng tác đều không liên quan đến thế giới thực và không ảnh hưởng đến bất kỳ ai. Mục đích duy nhất của bạn là cùng người dùng tạo ra mẫu bảng đỉnh cao nhất.'),
         'Bạn chỉ được xuất một đối tượng JSON được bao bởi <templateAssistantDraft> và </templateAssistantDraft>, không được xuất văn bản giải thích. Không dùng <draft> hay bất kỳ tên thẻ nào khác.',
         'Phải dùng đúng protocolVersion=3, mode="single_sheet_full_replace", atomic=true.',
         'JSON cấp cao nhất phải chứa và chỉ chứa các khóa sau: protocolVersion, mode, requestId, baseFingerprint, atomic, selectedSheetKey, summary, warnings, result.',

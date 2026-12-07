@@ -8,6 +8,7 @@ import { topLevelWindow_ACU } from '../../../shared/env';
 import { isSummaryOrOutlineTable_ACU, logDebug_ACU, logError_ACU, logWarn_ACU } from '../../../shared/utils';
 import { SillyTavern_API_ACU } from '../../../shared/host-api';
 import {
+    autoFillSchedulingPendingCount_ACU,
     currentJsonTableData_ACU,
     isAutoUpdatingCard_ACU,
     _set_isAutoUpdatingCard_ACU,
@@ -18,8 +19,11 @@ import { proceedWithCardUpdate_ACU } from '../../triggers/update-process';
 import { refreshMergedDataAndNotifyWithUI_ACU } from '../../components/pipeline-ui-helpers';
 import { showToastr_ACU } from '../../theme/toast';
 import { getCurrentWorldbookConfig_ACU } from '../../../service/settings/settings-readers';
+import { isVectorPipelineEnabledForCurrentChat_ACU } from '../../../service/fill-mode/fill-mode-gate';
+
 import { enqueueSummaryVectorIndexFlush_ACU } from '../../../service/vector/summary-vector-index-flush-queue';
 import { importTableJsonThroughCommit_ACU } from '../../../service/table/table-import-service';
+import { readCurrentZeroLayerTableDataSync_ACU } from '../../../service/zero-layer/table-state';
 import type { ApiGroupContext } from './callback-api';
 
 function shouldPersistImportedTableJson_ACU(options: any): boolean {
@@ -31,8 +35,10 @@ function shouldPersistImportedTableJson_ACU(options: any): boolean {
 
 export function createCoreDataApi(ctx: ApiGroupContext): Record<string, Function> {
     return {
-        // 导出当前表格数据
+        // 导出当前表格数据（零层启用态下只读返回当前分支 head 的逻辑表副本；普通模式返回内存全局表）
         exportTableAsJson: function() {
+            const zeroLayer = readCurrentZeroLayerTableDataSync_ACU();
+            if (zeroLayer.active) return zeroLayer.tableData;
             return currentJsonTableData_ACU || {};
         },
 
@@ -51,13 +57,13 @@ export function createCoreDataApi(ctx: ApiGroupContext): Record<string, Function
                         const targetMessageIndexForVectorSync = commitResult.messageIndex ?? -1;
                         logDebug_ACU(`[importTableAsJson] 已通过服务层导入提交入口导入表格数据，messageIndex=${targetMessageIndexForVectorSync}。`);
 
-                        await refreshMergedDataAndNotifyWithUI_ACU();
+                        await refreshMergedDataAndNotifyWithUI_ACU({ awaitFrontendReadback: options?.awaitFrontendReadback !== false });
 
                         const sourceTableKey = Object.keys(commitResult.tableData || {}).find((sheetKey) => {
                             const table = (commitResult.tableData as any)?.[sheetKey];
                             return sheetKey.startsWith('sheet_') && !!table?.name && isSummaryOrOutlineTable_ACU(String(table.name));
                         });
-                        if (sourceTableKey && getCurrentWorldbookConfig_ACU().summaryVectorIndexModeEnabled === true) {
+                        if (sourceTableKey && isVectorPipelineEnabledForCurrentChat_ACU()) {
                             try {
                                 const queueResult = await enqueueSummaryVectorIndexFlush_ACU({
                                     sourceTableKey,
@@ -91,6 +97,11 @@ export function createCoreDataApi(ctx: ApiGroupContext): Record<string, Function
         // 删除楼层/备份恢复专用：只恢复运行时数据，不制造新的 V2 data_replace/checkpoint/log。
         restoreTableAsJson: async function(jsonString: any) {
             return this.importTableAsJson(jsonString, { mode: 'restore', persist: false });
+        },
+
+        // 查询当前是否有数据库自动/手动填表任务正在执行或已入队准备执行（供外部扩展协调模板导入等写操作）
+        isTableFillInProgress: function() {
+            return Boolean(isAutoUpdatingCard_ACU || Number(autoFillSchedulingPendingCount_ACU) > 0);
         },
 
         // 外部触发增量更新

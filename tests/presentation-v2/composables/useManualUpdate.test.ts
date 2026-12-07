@@ -178,15 +178,15 @@ describe('useManualUpdate destructive refill confirmation', () => {
     const pending = manual.runManualUpdate();
     await waitForCondition(() => dialog.active?.title === 'Thực hiện điền bảng thủ công', '确认弹窗出现');
 
-    expect(dialog.active?.message).toContain('hệ thống sẽ xóa trước checkpoint và nhật ký tăng thêm V2 của các bảng đã chọn trong phạm vi điền lại lần này');
-    expect(dialog.active?.message).toContain('dữ liệu bảng ở các tầng trước đó sẽ không thể khôi phục');
-    expect(dialog.active?.message).toContain('checkpoint ngoài phạm vi, dữ liệu bảng của lịch sử trò chuyện ngoài phạm vi và các bảng không được chọn sẽ không bị xóa');
+    expect(dialog.active?.message).toContain('hệ thống sẽ xóa checkpoint và nhật ký tăng thêm V2 của các bảng đã chọn trong phạm vi điền lại trước');
+    expect(dialog.active?.message).toContain('dữ liệu bảng ở các tầng trước sẽ không thể khôi phục');
+    expect(dialog.active?.message).toContain('Checkpoint ngoài phạm vi, dữ liệu bảng của lịch sử trò chuyện ngoài phạm vi và các bảng không chọn sẽ không bị xóa');
     // 二次确认链路已移除，首次文案不得再承诺它。
     expect(dialog.active?.message).not.toContain('lần xác nhận phá hủy thứ hai');
     // Issue #18-4：首批落盘前失败会恢复清理前数据；已提交批次仍保留。
-    expect(dialog.active?.message).toContain('Nếu thất bại hoặc bị dừng trước khi kết quả của đợt đầu được ghi xuống, dữ liệu bảng trước khi dọn sẽ được tự động khôi phục');
-    expect(dialog.active?.message).toContain('Một khi đã có đợt được cam kết thành công, thất bại sẽ không hoàn tác việc dọn');
-    expect(dialog.active?.message).toContain('các đợt đã cam kết sẽ được giữ lại');
+    expect(dialog.active?.message).toContain('Nếu thất bại hoặc dừng trước khi lô kết quả đầu tiên được ghi xuống, dữ liệu bảng trước khi dọn sẽ tự khôi phục');
+    expect(dialog.active?.message).toContain('Khi đã có lô cam kết thành công, thất bại sẽ không hoàn tác việc dọn');
+    expect(dialog.active?.message).toContain('các lô đã cam kết được giữ lại');
     expect(dialog.active?.message).not.toContain('sẽ được hoàn tác về trạng thái trước thao tác này');
     // 默认注入目标是角色卡绑定的主世界书：大规模回填前必须让用户看到条目将写去哪里。
     expect(dialog.active?.message).toContain('Đích chèn sổ thế giới: Thẻ nhân vật gắn sổ thế giới · 主世界书');
@@ -261,9 +261,10 @@ describe('useManualUpdate destructive refill confirmation', () => {
     __resetToastStoreForTests();
   });
 
-  it('用户确认后只调用 orchestrator 一次，且不再传 confirmBoundaryReset', async () => {
-    const { useManualUpdate, dialog, orchestrateManualUpdate_ACU, __resetToastStoreForTests } = await importManualUpdate();
-    orchestrateManualUpdate_ACU.mockResolvedValue({ success: true });
+  it.each([false, true])('用户确认后只执行一次，提交后告警使用 warning 提示（warning=%s）', async warning => {
+    const { useManualUpdate, dialog, toast, orchestrateManualUpdate_ACU, __resetToastStoreForTests } = await importManualUpdate();
+    const message = '表格已保存，但世界书刷新失败';
+    orchestrateManualUpdate_ACU.mockResolvedValue({ success: true, ...(warning ? { postCommitWarnings: [{ code: 'worldbook_sync_failed', message }] } : {}) });
     const manual = useManualUpdate();
 
     const pending = manual.runManualUpdate();
@@ -275,6 +276,10 @@ describe('useManualUpdate destructive refill confirmation', () => {
     expect(orchestrateManualUpdate_ACU.mock.calls[0][0]).toEqual(['sheet_0']);
     expect(orchestrateManualUpdate_ACU.mock.calls[0][3]).toEqual(expect.objectContaining({ clearBeforeUpdate: true }));
     expect(orchestrateManualUpdate_ACU.mock.calls[0][3]).not.toHaveProperty('confirmBoundaryReset');
+    expect(toast.items.at(-1)?.kind).toBe(warning ? 'warning' : 'success');
+    expect(toast.items.at(-1)?.text).toContain('Điền bảng thủ công hoàn tất.');
+    if (warning) expect(toast.items.at(-1)?.text).toContain(message);
+    expect(toast.items.some(item => item.kind === 'error')).toBe(false);
     __resetToastStoreForTests();
   });
 
@@ -537,7 +542,7 @@ describe('useManualUpdate purge 后执行边界守卫', () => {
     manual.setManualSelectedKeys(['sheet_0']);
 
     const pending = manual.runManualCatchUp();
-    await waitForCondition(() => dialog.active?.title === 'Bắt kịp các tầng chưa điền của bảng đã chọn', '追平确认弹窗出现');
+    await waitForCondition(() => dialog.active?.title === 'Bắt kịp một chạm phần chưa điền', '追平确认弹窗出现');
     const confirmMessage = dialog.active?.message || '';
     manual.selectedManualTableKeys.value = ['sheet_1'];
     dialog.submitActive();
@@ -592,7 +597,7 @@ describe('useManualUpdate purge 后执行边界守卫', () => {
 
     expect(manual.catchUpBusy.value).toBe(false);
     expect(orchestrateManualCatchUp_ACU).not.toHaveBeenCalled();
-    expect(toast.items.some(item => item.kind === 'error' && item.text.includes('dialog store crashed'))).toBe(true);
+    expect(toast.items.some(item => item.kind === 'error' && item.text.includes('Có lỗi trong quá trình bắt kịp'))).toBe(true);
     // finally 中 refresh() 会把 selection 恢复为当前 runtime 合法集合（sheet_0）
     expect(manual.selectedManualTableKeys.value).toEqual(['sheet_0']);
     __resetToastStoreForTests();
@@ -622,8 +627,8 @@ describe('useManualUpdate purge 后执行边界守卫', () => {
 
     await manual.runManualCatchUp();
     expect(dialog.active).toBeNull();
-    expect(toast.items.some(item => item.kind === 'warning' && item.text.includes('Chưa chọn bảng cần bắt kịp'))).toBe(true);
-    expect(toast.items.some(item => item.text.includes('chưa sẵn sàng'))).toBe(false);
+    expect(toast.items.some(item => item.kind === 'warning' && item.text.includes('Vui lòng chọn bảng cần điền bù trước.'))).toBe(true);
+    expect(toast.items.some(item => item.text.includes('Bảng chưa sẵn sàng, tạm thời chưa thể điền bù; chờ bảng trong cuộc trò chuyện tải xong rồi thử lại.'))).toBe(false);
     __resetToastStoreForTests();
   });
 
@@ -649,14 +654,14 @@ describe('useManualUpdate purge 后执行边界守卫', () => {
     const manual = useManualUpdate();
 
     const pending = manual.runManualCatchUp();
-    await waitForCondition(() => dialog.active?.title === 'Bắt kịp các tầng chưa điền của bảng đã chọn', '追平确认弹窗出现');
+    await waitForCondition(() => dialog.active?.title === 'Bắt kịp một chạm phần chưa điền', '追平确认弹窗出现');
     // 用户在确认弹窗停留期间发生 purge
     displayTableData = null;
     dialog.submitActive();
     await pending;
 
     expect(orchestrateManualCatchUp_ACU).not.toHaveBeenCalled();
-    expect(toast.items.some(item => item.kind === 'warning' && item.text.includes('thay đổi trong lúc xác nhận'))).toBe(true);
+    expect(toast.items.some(item => item.kind === 'warning' && item.text.includes('Bảng đã thay đổi trong lúc xác nhận'))).toBe(true);
     __resetToastStoreForTests();
   });
 
@@ -681,7 +686,7 @@ describe('useManualUpdate purge 后执行边界守卫', () => {
     const manual = useManualUpdate();
 
     const pending = manual.runManualCatchUp();
-    await waitForCondition(() => dialog.active?.title === 'Bắt kịp các tầng chưa điền của bảng đã chọn', '追平确认弹窗出现');
+    await waitForCondition(() => dialog.active?.title === 'Bắt kịp một chạm phần chưa điền', '追平确认弹窗出现');
     // 确认期间 runtime 表集合变化（sheet_0 被删、新增 sheet_9）
     displayTableData = {
       sheet_9: { name: '另一表', content: [['row_id', '名称']] },
@@ -690,7 +695,7 @@ describe('useManualUpdate purge 后执行边界守卫', () => {
     await pending;
 
     expect(orchestrateManualCatchUp_ACU).not.toHaveBeenCalled();
-    expect(toast.items.some(item => item.kind === 'warning' && item.text.includes('thay đổi trong lúc xác nhận'))).toBe(true);
+    expect(toast.items.some(item => item.kind === 'warning' && item.text.includes('Bảng đã thay đổi trong lúc xác nhận'))).toBe(true);
     __resetToastStoreForTests();
   });
 
@@ -728,7 +733,7 @@ describe('useManualUpdate 手动追平表更新通知', () => {
     const manual = useManualUpdate();
 
     const pending = manual.runManualCatchUp();
-    await waitForCondition(() => dialog.active?.title === 'Bắt kịp các tầng chưa điền của bảng đã chọn', '追平确认弹窗出现');
+    await waitForCondition(() => dialog.active?.title === 'Bắt kịp một chạm phần chưa điền', '追平确认弹窗出现');
     dialog.submitActive();
     await pending;
 

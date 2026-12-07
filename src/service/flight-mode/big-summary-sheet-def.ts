@@ -53,11 +53,11 @@ export function buildFlightModeBigSummarySheet_ACU(
     uid: FLIGHT_MODE_BIG_SUMMARY_SHEET_KEY_ACU,
     name: FLIGHT_MODE_BIG_SUMMARY_SHEET_NAME_ACU,
     sourceData: {
-      note: `Tóm tắt lớn là bản ghi lịch sử bất biến được thêm theo giai đoạn: mỗi hàng tóm tắt tương ứng với một giai đoạn kỷ yếu đã hoàn tất, các hàng đã có chỉ được đọc để tiếp nối ngữ cảnh, cấm sửa hoặc xóa. Chỉ khi kỷ yếu còn hiển thị hiện tại đạt ${N_ACU} mục (bao gồm vượt quá) mới được thêm một hàng tóm tắt lớn; ít hơn ${N_ACU} mục thì cấm thêm. Hàng mới phải tóm tắt đầy đủ toàn bộ kỷ yếu đang hiển thị trong bảng kỷ yếu hiện tại, không được chỉ tóm tắt vài mục mới nhất, không được chỉ trích điểm chính, không được bỏ sót các sự kiện làm thay đổi mạch tổng thể; phải mạch lạc về trình tự thời gian, nhân quả, trạng thái nhân vật và diễn tiến giai đoạn với các tóm tắt lớn đã có trước đó, không được mâu thuẫn hoặc làm đứt gãy tường thuật so với các tóm tắt hiện có. Sau khi thêm, hệ thống sẽ ẩn các kỷ yếu đã được tóm tắt tại thời điểm đó. Không cần điền phạm vi tham chiếu kỷ yếu.`,
+      note: `Tóm tắt lớn là bản ghi lịch sử bất biến được thêm theo giai đoạn, các hàng đã có chỉ được đọc để tiếp nối ngữ cảnh, cấm sửa hoặc xóa. Chỉ khi kỷ yếu đang hiển thị đạt ${N_ACU} mục (bao gồm vượt quá) mới được thêm một hàng, tóm tắt đầy đủ toàn bộ kỷ yếu đang hiển thị và giữ mạch lạc về trình tự thời gian, nhân quả và trạng thái nhân vật với các tóm tắt lớn đã có; ít hơn ${N_ACU} mục thì cấm thêm. Sau khi thêm, hệ thống tự ẩn các kỷ yếu đã được tóm tắt, không cần điền phạm vi tham chiếu kỷ yếu.`,
       initNode: `Không cần khởi tạo; khi kỷ yếu đang hiển thị chưa đạt ${N_ACU} mục, không được lấy lý do khởi tạo để chèn hàng đầu tiên.`,
-      deleteNode: 'Cấm xóa bất kỳ tóm tắt lớn nào đã có.',
-      updateNode: 'Cấm sửa bất kỳ tóm tắt lớn nào đã có; tóm tắt lớn đã có là bản ghi giai đoạn lịch sử bất biến.',
-      insertNode: `Chỉ khi kỷ yếu đang hiển thị đạt ${N_ACU} mục (bao gồm vượt quá), mới thêm một hàng tóm tắt đầy đủ dựa trên toàn bộ nội dung đang hiển thị của bảng kỷ yếu hiện tại, và đảm bảo mạch lạc logic với các tóm tắt lớn trước đó; ít hơn ${N_ACU} mục thì cấm thêm. Không cần ghi phạm vi tham chiếu kỷ yếu.`,
+      deleteNode: 'Cấm xóa.',
+      updateNode: 'Cấm sửa.',
+      insertNode: `Chỉ khi kỷ yếu đang hiển thị đạt ${N_ACU} mục (bao gồm vượt quá) mới thêm một hàng, tóm tắt đầy đủ toàn bộ nội dung đang hiển thị và giữ mạch lạc logic với các tóm tắt lớn đã có; ít hơn ${N_ACU} mục thì cấm thêm.`,
       ddl: `CREATE TABLE flight_big_summary ( -- ${FLIGHT_MODE_BIG_SUMMARY_SHEET_NAME_ACU}\n  row_id INTEGER PRIMARY KEY, -- Số hàng\n  summary_text TEXT NOT NULL -- Tóm tắt\n);`,
       // Chat cũ tạo bảng này với tên/cột tiếng Trung; bí danh giúp đối chiếu mẫu nhận là cùng bảng, cùng cột.
       tableAliases: FLIGHT_MODE_BIG_SUMMARY_SHEET_NAMES_ACU.slice(1),

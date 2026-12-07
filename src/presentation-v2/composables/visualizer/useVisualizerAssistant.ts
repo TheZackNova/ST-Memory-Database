@@ -17,6 +17,7 @@ import {
 } from '../../../service/template-assistant/service';
 import { assertVisualizerDataOpsEditable_ACU } from '../../../service/visualizer/visualizer-data-ops';
 import { useToastStore } from '../../stores/toast-store';
+import { formatTemplateAssistantStopReason } from '../../copy/error-enum-labels';
 import {
   useVisualizerStore,
   type VisualizerAssistantTurnState,
@@ -372,20 +373,16 @@ export function useVisualizerAssistant() {
     && allHighRiskConfirmed.value
     && isLatestDraftForCurrentSheet.value
     && latestResult.value?.session?.stopReason !== 'repair_retry_capped'
-    && latestResult.value?.session?.stopReason !== 'environment_failure',
+    && latestResult.value?.session?.stopReason !== 'environment_failure'
+    && latestResult.value?.session?.stopReason !== 'context_budget_failure',
   );
 
   const sessionSummary = computed(() => {
     const session = latestResult.value?.session;
     if (!session) return '';
-    const stopReasonLabel: Record<string, string> = {
-      empty_operations: 'AI không tạo ra sửa đổi nào (có thể tiếp tục thử lại)',
-      repair_retry_capped: 'Số lần thử sửa đã đạt giới hạn',
-      environment_failure: 'Công cụ SQLite không khả dụng',
-    };
     const repairPart =
       session.repairRetriesUsed > 0 ? ` · sửa ${session.repairRetriesUsed} lần` : '';
-    return `${stopReasonLabel[session.stopReason] || session.stopReason}${repairPart}`;
+    return `${formatTemplateAssistantStopReason(session.stopReason)}${repairPart}`;
   });
 
   const lastFailure = computed<TemplateAssistantFailureInfo_ACU | null>(() => {
@@ -396,6 +393,7 @@ export function useVisualizerAssistant() {
 
   const promptSegments = ref<TemplateAssistantPromptSegment_ACU[]>([]);
   const promptDirty = ref(false);
+  const promptMessage = ref<{ kind: 'info' | 'success' | 'warning' | 'error'; text: string } | null>(null);
 
   function loadPromptSegments(): void {
     const saved = settings_ACU.templateAssistantPromptSegments;
@@ -410,22 +408,28 @@ export function useVisualizerAssistant() {
       promptSegments.value = buildPseudoRoleTemplateAssistantPromptSegments_ACU();
     }
     promptDirty.value = false;
+    promptMessage.value = null;
   }
 
   function savePrompt(): boolean {
     const result = setTemplateAssistantPrompt_ACU(promptSegments.value);
     if (!result.ok) {
-      toastStore.error(result.message || 'Lưu prompt thất bại.', { muteable: false });
+      const text = result.message || 'Lưu prompt thất bại.';
+      promptMessage.value = { kind: 'error', text };
+      toastStore.error(text, { muteable: false });
       return false;
     }
     promptDirty.value = false;
-    toastStore.success('Đã lưu prompt, có hiệu lực từ phiên tiếp theo.', { muteable: false });
+    const text = 'Đã lưu prompt, có hiệu lực từ phiên tiếp theo.';
+    promptMessage.value = { kind: 'success', text };
+    toastStore.success(text, { muteable: false });
     return true;
   }
 
   function resetPrompt(): void {
     promptSegments.value = buildPseudoRoleTemplateAssistantPromptSegments_ACU();
     promptDirty.value = true;
+    promptMessage.value = { kind: 'info', text: 'Đã tải prompt mặc định, lưu xong sẽ có hiệu lực.' };
   }
 
   function addPromptSegment(position: 'top' | 'bottom'): void {
@@ -465,10 +469,14 @@ export function useVisualizerAssistant() {
           deletable: seg?.deletable !== false,
         }));
         promptDirty.value = true;
-        toastStore.success('Đã nạp JSON prompt, lưu để áp dụng.', { muteable: false });
+        const text = 'Đã nạp JSON prompt, lưu để áp dụng.';
+        promptMessage.value = { kind: 'success', text };
+        toastStore.success(text, { muteable: false });
       })
       .catch((error: any) => {
-        toastStore.error(error?.message || 'Đọc JSON prompt thất bại.', { muteable: false });
+        const text = error?.message || 'Đọc JSON prompt thất bại.';
+        promptMessage.value = { kind: 'error', text };
+        toastStore.error(text, { muteable: false });
       });
   }
 
@@ -484,8 +492,11 @@ export function useVisualizerAssistant() {
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
+      promptMessage.value = { kind: 'success', text: 'Đã xuất JSON prompt.' };
     } catch (error: any) {
-      toastStore.error(error?.message || 'Xuất prompt thất bại.', { muteable: false });
+      const text = error?.message || 'Xuất prompt thất bại.';
+      promptMessage.value = { kind: 'error', text };
+      toastStore.error(text, { muteable: false });
     }
   }
 
@@ -596,7 +607,7 @@ export function useVisualizerAssistant() {
           requestSheetKey,
           result.session?.lastFailure?.rawText,
         );
-        toastStore.warning(visualizer.assistantErrorMessage, { muteable: false });
+        toastStore.error(visualizer.assistantErrorMessage, { muteable: false });
         return false;
       }
       visualizer.assistantLatestResult = result;
@@ -615,9 +626,14 @@ export function useVisualizerAssistant() {
       return true;
     } catch (error) {
       if (error instanceof TemplateAssistantSessionStoppedError_ACU) {
-        visualizer.assistantErrorMessage = error.message;
-        appendErrorTurn(error.message, requestSheetKey, (error as any)?.failureRawText);
-        toastStore.warning(error.message, { muteable: false });
+        const stopReasonText = formatTemplateAssistantStopReason((error as any)?.reason);
+        const displayMessage = error.message || stopReasonText || 'Phiên trợ lý AI sửa bảng đã bị gián đoạn.';
+        visualizer.assistantErrorMessage = displayMessage;
+        appendErrorTurn(displayMessage, requestSheetKey, (error as any)?.failureRawText);
+        const stopCode = typeof (error as any)?.reason === 'string' && (error as any).reason.trim()
+          ? (error as any).reason.trim()
+          : undefined;
+        toastStore.error(displayMessage, stopCode ? { muteable: false, code: stopCode } : { muteable: false });
       } else {
         const message = error instanceof Error ? error.message : 'Trợ lý AI sửa bảng thực thi thất bại.';
         visualizer.assistantErrorMessage = message;
@@ -788,14 +804,9 @@ export function useVisualizerAssistant() {
     if (turn.type !== 'final') return '';
     const session = turn.result.session;
     if (!session) return '';
-    const stopReasonLabel: Record<string, string> = {
-      empty_operations: 'AI không tạo ra sửa đổi nào (có thể tiếp tục thử lại)',
-      repair_retry_capped: 'Số lần thử sửa đã đạt giới hạn',
-      environment_failure: 'Công cụ SQLite không khả dụng',
-    };
     const repairPart =
       session.repairRetriesUsed > 0 ? ` · sửa ${session.repairRetriesUsed} lần` : '';
-    return `${stopReasonLabel[session.stopReason] || session.stopReason}${repairPart}`;
+    return `${formatTemplateAssistantStopReason(session.stopReason)}${repairPart}`;
   }
 
   function getTurnWarnings(turn: VisualizerAssistantTurn): string[] {
@@ -851,6 +862,7 @@ export function useVisualizerAssistant() {
     lastFailure,
     promptSegments,
     promptDirty,
+    promptMessage,
     loadPromptSegments,
     savePrompt,
     resetPrompt,

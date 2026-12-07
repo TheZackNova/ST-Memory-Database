@@ -1,7 +1,9 @@
+import { liveTableWorldbookEntryStore_ACU, type TableWorldbookEntryStore_ACU } from './table-worldbook-entry-store';
+import type { FlightModeState_ACU } from '../../shared/models/flight-mode-model';
 import type { AgentWorldbookControlSnapshot_ACU, AgentWorldbookControlSnapshotEntry_ACU } from '../../shared/models/agent-worldbook-model';
 import { getCurrentWorldbookConfig_ACU } from '../settings/settings-readers';
 import { allChatMessages_ACU, coreApisAreReady_ACU, currentChatFileIdentifier_ACU, currentJsonTableData_ACU, getCurrentIsolationKey_ACU, settings_ACU, _set_currentJsonTableData_ACU, _set_allChatMessages_ACU} from '../runtime/state-manager';
-import { getLorebookEntriesRequired_ACU as gwGetLorebookEntriesRequired_ACU, getLorebookEntries_ACU as gwGetLorebookEntries_ACU, setLorebookEntries_ACU as gwSetLorebookEntries_ACU, createLorebookEntries_ACU as gwCreateLorebookEntries_ACU, deleteLorebookEntries_ACU as gwDeleteLorebookEntries_ACU, listLorebooks_ACU, getWorldBooks_ACU as gwGetWorldBooks_ACU, isWorldbookApiAvailable_ACU, normalizeLorebookEntriesForRead_ACU, resolveLorebookNameFromList_ACU } from '../../data/gateways/worldbook-gateway';
+import { getLorebookEntriesRequired_ACU as gwGetLorebookEntriesRequired_ACU, getLorebookEntries_ACU as gwGetLorebookEntries_ACU, deleteLorebookEntries_ACU as gwDeleteLorebookEntries_ACU, listLorebooks_ACU, getWorldBooks_ACU as gwGetWorldBooks_ACU, isWorldbookApiAvailable_ACU, normalizeLorebookEntriesForRead_ACU, resolveLorebookNameFromList_ACU, WorldbookHostApiUnavailableError_ACU } from '../../data/gateways/worldbook-gateway';
 import { getCharLorebooks_ACU, getChatMessages_ACU } from '../../data/gateways/character-gateway';
 import { getChatLength_ACU } from '../../data/gateways/chat-gateway';
 import { saveSettings_ACU } from '../settings/settings-service';
@@ -10,17 +12,25 @@ import { getImportBatchPrefix_ACU, getImportStablePrefix_ACU } from '../../share
 import { logDebug_ACU, logError_ACU, logWarn_ACU, parseTableTemplateJson_ACU } from '../../shared/utils';
 import { isEntryBlocked_ACU } from '../../shared/utils';
 import { classifyLorebookReadError_ACU, summarizeStrictLorebookReadError_ACU as sharedSummarizeStrictLorebookReadError_ACU } from '../../shared/lorebook-read-error';
+import { WorldbookReadError_ACU } from '../../shared/host-compat/fresh-worldbook-reader';
 import { resolveLorebookReadTargets_ACU } from './read-scope';
 import { consumeLastMergeQuarantinedSheetKeys_ACU, consumeLastMergeWarnings_ACU, formatJsonToReadable_ACU, maybeLiftWorldbookSuppression_ACU, mergeAllIndependentTables_ACU, shouldSuppressWorldbookInjection_ACU } from '../runtime/helpers-remaining';
 import { normalizeCanonicalTableRows_ACU, repairLegacyAutoMergedRowTails_ACU } from '../../shared/canonical-row-normalizer';
 import { getSheetColumnProjection_ACU } from '../../shared/ddl-utils';
 import { persistNullRowCleanupShards_ACU, type NullRowCleanupPersistStatus_ACU } from '../table/storage-frame-v2-persist';
 import { allocConsecutiveOrderBlock_ACU, applyPlacementToEntry_ACU, buildDefaultGlobalInjectionConfig_ACU, buildUsedOrderSet_ACU, ensureExportConfigDefaults_ACU, ensureGlobalInjectionConfigDefaults_ACU, getEntryOrderNumber_ACU, getFixedPlacementDefaultsForTable_ACU, getInjectionTargetLorebook_ACU, getIsolationPrefix_ACU, isEntryPlacementMatched_ACU, normalizeLorebookPosition_ACU, normalizePlacementConfig_ACU, updateCustomTableExports_ACU, updateImportantPersonsRelatedEntries_ACU, updateOutlineTableEntry_ACU, updateSummaryTableEntries_ACU } from './injection-engine';
+import { buildExistingEntryUpdatePatch_ACU, isLorebookEntryFieldsMatched_ACU } from './entry-diff';
 import { isChronicleOrSummarySheetName_ACU, isPersonEntryComment_ACU, isSummaryEntryComment_ACU, stripImportEntryPrefix_ACU } from '../../shared/builtin-names.js';
 // pipeline.ts
 // 从 05_core_tail.js 迁入
 
-export   async function updateReadableLorebookEntry_ACU(createIfNeeded = false, isImport = false, targetLorebookOverride: string | null = null, dataOverride: Record<string, any> | null = null) { // [外部导入] 添加 targetLorebookOverride 参数，避免临时修改 worldbookConfig 被兜底补齐逻辑覆盖
+export   async function updateReadableLorebookEntry_ACU(
+    createIfNeeded = false,
+    isImport = false,
+    targetLorebookOverride: string | null = null,
+    dataOverride: Record<string, any> | null = null,
+    options: { throwOnFailure?: boolean } = {},
+) { // [外部导入] 添加 targetLorebookOverride 参数，避免临时修改 worldbookConfig 被兜底补齐逻辑覆盖
     // [健全性] 新对话开场白阶段：禁止自动创建/更新世界书条目
     // - 仅影响非导入流程（isImport=false）
     // - 仅在“无任何用户消息”的开场白阶段生效
@@ -64,11 +74,34 @@ export   async function updateReadableLorebookEntry_ACU(createIfNeeded = false, 
         }
     }
 
+    const effectiveThrowOnFailure = options.throwOnFailure ?? isImport;
     if (!mergedData) {
+        if (effectiveThrowOnFailure) {
+            logError_ACU('Update readable lorebook aborted: no data available.');
+            throw new Error('Ghi sổ thế giới thất bại: không có dữ liệu bảng khả dụng.');
+        }
         logWarn_ACU('Update readable lorebook aborted: no data available.');
         return;
     }
     
+    await syncReadableTableWorldbookEntries_ACU(mergedData, createIfNeeded, isImport, targetLorebookOverride, undefined, undefined, effectiveThrowOnFailure);
+}
+
+export function renderTableWorldbookEntriesForRequest_ACU(
+  data: Record<string, any>, book: string, store: TableWorldbookEntryStore_ACU,
+  flightModeOverride?: FlightModeState_ACU,
+): Promise<void> {
+  return syncReadableTableWorldbookEntries_ACU(structuredClone(data), true, false, book, store, flightModeOverride, false);
+}
+
+async function syncReadableTableWorldbookEntries_ACU(
+  mergedData: Record<string, any>, createIfNeeded: boolean, isImport: boolean,
+  targetLorebookOverride: string | null, entryStore?: TableWorldbookEntryStore_ACU,
+  flightModeOverride?: FlightModeState_ACU,
+  throwOnFailure = false,
+): Promise<void> {
+    const store = entryStore ?? liveTableWorldbookEntryStore_ACU;
+    const options: [TableWorldbookEntryStore_ACU?] = entryStore ? [entryStore] : [];
     const { readableText, importantPersonsTable, summaryTable, outlineTable } = formatJsonToReadable_ACU(mergedData);
     const hasNonEmptyVisibleCell_ACU = (table: any) => {
         const content = table?.content;
@@ -126,25 +159,55 @@ export   async function updateReadableLorebookEntry_ACU(createIfNeeded = false, 
         }
     }
 
+    const failures: Array<{ stage: string; error: unknown }> = [];
+    const runSubWriter = async (stage: string, task: () => Promise<void>) => {
+        if (!throwOnFailure || entryStore) {
+            await task();
+            return;
+        }
+        try {
+            await task();
+        } catch (error) {
+            failures.push({ stage, error });
+        }
+    };
+
     // Call all the individual entry updaters
-    await updateImportantPersonsRelatedEntries_ACU(importantPersonsTable, isImport, targetLorebookOverride);
-    await updateSummaryTableEntries_ACU(summaryTable, isImport, targetLorebookOverride);
-    await updateOutlineTableEntry_ACU(outlineTable, isImport, targetLorebookOverride);
+    // isImport=true 时各子写入器默认启用严格失败抛出，无需追加多余参数（保留既有调用签名）；
+    // 非导入路径开启 throwOnFailure 时显式传递 writeOptions。
+    const passExplicitStrictOption = throwOnFailure && !entryStore && !isImport;
+    if (passExplicitStrictOption) {
+        const strictWriteOptions = { throwOnFailure: true } as const;
+        await runSubWriter('important_persons', () => updateImportantPersonsRelatedEntries_ACU(importantPersonsTable, isImport, targetLorebookOverride, undefined, strictWriteOptions));
+        await runSubWriter('summary', () => updateSummaryTableEntries_ACU(summaryTable, isImport, targetLorebookOverride, undefined, strictWriteOptions));
+        await runSubWriter('outline', () => updateOutlineTableEntry_ACU(outlineTable, isImport, targetLorebookOverride, undefined, strictWriteOptions));
+    } else {
+        await runSubWriter('important_persons', () => updateImportantPersonsRelatedEntries_ACU(importantPersonsTable, isImport, targetLorebookOverride, ...options));
+        await runSubWriter('summary', () => updateSummaryTableEntries_ACU(summaryTable, isImport, targetLorebookOverride, ...options));
+        await runSubWriter('outline', () => updateOutlineTableEntry_ACU(outlineTable, isImport, targetLorebookOverride, ...options));
+    }
 
     // [修复] 自定义导出/按行拆分条目是否需要注入，应以 mergedData 中是否存在真实单元格数据为准，
     // 不能再依赖 readableText 判空。
     // 否则当所有表格都开启“按行拆分”后，readableText 会为空，进而误判为“数据库为空”，
     // 导致本应创建的拆分世界书条目被整体跳过。
-    if (hasNonEmptyCellData_ACU) {
-        await updateCustomTableExports_ACU(mergedData, isImport, targetLorebookOverride);
+    const customExportData = hasNonEmptyCellData_ACU ? mergedData : null;
+    if (passExplicitStrictOption) {
+        await runSubWriter('custom_exports', () => updateCustomTableExports_ACU(customExportData, isImport, targetLorebookOverride, undefined, flightModeOverride, { throwOnFailure: true }));
     } else {
-        await updateCustomTableExports_ACU(null, isImport, targetLorebookOverride); // 仅清理旧自定义导出条目，不创建新条目
+        const customExportOptions: [TableWorldbookEntryStore_ACU?, FlightModeState_ACU?] = flightModeOverride
+            ? [entryStore, flightModeOverride]
+            : (entryStore ? [entryStore] : []);
+        await runSubWriter('custom_exports', () => updateCustomTableExports_ACU(customExportData, isImport, targetLorebookOverride, ...customExportOptions));
     }
 
     // [修复] 外部导入时优先使用 targetLorebookOverride 参数，避免临时修改 worldbookConfig 被兜底补齐逻辑覆盖
     const primaryLorebookName = targetLorebookOverride || await getInjectionTargetLorebook_ACU();
     if (primaryLorebookName) {
         try {
+            if (!entryStore && throwOnFailure && !isWorldbookApiAvailable_ACU()) {
+                throw new WorldbookHostApiUnavailableError_ACU('get_entries');
+            }
             const IMPORT_PREFIX = getImportBatchPrefix_ACU();
             // [修改] 加入隔离标识前缀
             const isoPrefix = getIsolationPrefix_ACU();
@@ -154,7 +217,7 @@ export   async function updateReadableLorebookEntry_ACU(createIfNeeded = false, 
             const WRAPPER_START_COMMENT = isoPrefix + (isImport ? `${IMPORT_PREFIX}TavernDB-ACU-WrapperStart` : 'TavernDB-ACU-WrapperStart');
             const WRAPPER_END_COMMENT = isoPrefix + (isImport ? `${IMPORT_PREFIX}TavernDB-ACU-WrapperEnd` : 'TavernDB-ACU-WrapperEnd');
             
-            const entries = await gwGetLorebookEntries_ACU(primaryLorebookName);
+            const entries = await store.get(primaryLorebookName);
             const usedOrders = buildUsedOrderSet_ACU(entries);
             const db2Entry = entries.find(e => e.comment === READABLE_LOREBOOK_COMMENT);
             const templateObjForGlobalCfg = parseTableTemplateJson_ACU({ stripSeedRows: false });
@@ -193,40 +256,46 @@ export   async function updateReadableLorebookEntry_ACU(createIfNeeded = false, 
                 if (memoryEndOld) toDelete.push(memoryEndOld.uid);
 
                 if (toDelete.length > 0) {
-                    await gwDeleteLorebookEntries_ACU(primaryLorebookName, toDelete);
+                    await store.remove(primaryLorebookName, toDelete);
                     logDebug_ACU(`Deleted ${toDelete.length} lorebook entries because database is empty/reset (readable + wrappers).`);
                 }
-                return; // 数据库为空时，不再继续创建或更新
-            }
+            } else {
 
-            // [修复2026-03-29] 全局条目顺序修正：使用 allocConsecutiveOrderBlock_ACU 分配连续的 3 个 order 区块
-            // 确保顺序始终为：包裹上(baseOrder) → 全局内容(baseOrder+1) → 包裹下(baseOrder+2)
-            // 即使默认 order 值被占用，也能保证三个条目的 order 是连续的
-            const globalWrapperBlockBase = allocConsecutiveOrderBlock_ACU(usedOrders, 3, globalFixedIndexPlacement.order, 1, 99999);
-            const wrapperStartOrder = globalWrapperBlockBase;
-            const globalContentOrder = globalWrapperBlockBase + 1;
-            const wrapperEndOrder = globalWrapperBlockBase + 2;
+            const wrapperStartEntry = entries.find(e => e.comment === WRAPPER_START_COMMENT);
+            const wrapperEndEntry = entries.find(e => e.comment === WRAPPER_END_COMMENT);
+            const pendingDeletes: any[] = [];
+            const pendingUpdates: Record<string, any>[] = [];
+            const pendingCreates: Record<string, any>[] = [];
+
+            // 已有条目保持原 order，仅在存在待创建的新条目时才分配 3 连续 order 区块。
+            const needsGlobalBlockAlloc = (!db2Entry && createIfNeeded) || !wrapperStartEntry || !wrapperEndEntry;
+            let wrapperStartOrder = 0;
+            let globalContentOrder = 0;
+            let wrapperEndOrder = 0;
+            if (needsGlobalBlockAlloc) {
+                const globalWrapperBlockBase = allocConsecutiveOrderBlock_ACU(usedOrders, 3, globalFixedIndexPlacement.order, 1, 99999);
+                wrapperStartOrder = globalWrapperBlockBase;
+                globalContentOrder = globalWrapperBlockBase + 1;
+                wrapperEndOrder = globalWrapperBlockBase + 2;
+            }
             
             if (db2Entry) {
                 const newContent = readableText;
-                const needsUpdate =
-                    (db2Entry.content !== newContent) ||
-                    (db2Entry.type !== 'constant') ||
-                    (db2Entry.enabled !== true) ||
-                    (db2Entry.prevent_recursion !== true) ||
-                    (getEntryOrderNumber_ACU(db2Entry) !== globalContentOrder) ||
-                    !isEntryPlacementMatched_ACU(db2Entry, globalFixedIndexPlacement);
-                if (needsUpdate) {
+                const upToDate = isLorebookEntryFieldsMatched_ACU(
+                    db2Entry,
+                    { content: newContent, enabled: true, type: 'constant', prevent_recursion: true },
+                    globalFixedIndexPlacement,
+                    { ignoreKeys: true },
+                );
+                if (!upToDate) {
                     const updatedDb2Entry = applyPlacementToEntry_ACU({
-                        uid: db2Entry.uid,
                         content: newContent,
                         enabled: true,
                         type: 'constant',
-                        order: globalContentOrder,
                         prevent_recursion: true,
                     }, globalFixedIndexPlacement);
-                    await gwSetLorebookEntries_ACU(primaryLorebookName, [updatedDb2Entry]);
-                    logDebug_ACU('Successfully updated the global readable lorebook entry.');
+                    pendingUpdates.push(buildExistingEntryUpdatePatch_ACU(db2Entry, updatedDb2Entry));
+                    logDebug_ACU('Queued update for the global readable lorebook entry.');
                 } else {
                     logDebug_ACU('Global readable lorebook entry is already up-to-date.');
                 }
@@ -240,15 +309,14 @@ export   async function updateReadableLorebookEntry_ACU(createIfNeeded = false, 
                     order: globalContentOrder,
                     prevent_recursion: true,
                 }, globalFixedIndexPlacement);
-                await gwCreateLorebookEntries_ACU(primaryLorebookName, [newDb2Entry]);
-                logDebug_ACU('Global readable lorebook entry not found. Created a new one.');
+                pendingCreates.push(newDb2Entry);
+                logDebug_ACU('Global readable lorebook entry not found. Queued creation.');
             }
 
-            // [新增] 创建 WrapperStart 条目
-            const wrapperStartEntry = entries.find(e => e.comment === WRAPPER_START_COMMENT);
+            // [新增] 创建或按需更新 WrapperStart 条目
             const wrapperStartContent = '<最新数据与记录>\nDưới đây là dữ liệu và ghi chép mới nhất liên quan đến cốt truyện trong bối cảnh hiện tại tại thời điểm này; khi phân tích cốt truyện, bạn phải lấy dữ liệu mới nhất này làm chuẩn, dữ liệu và ghi chép dưới đây có độ ưu tiên cao hơn mọi thiết lập bối cảnh khác:\n\n';
             if (!wrapperStartEntry) {
-                await gwCreateLorebookEntries_ACU(primaryLorebookName, [applyPlacementToEntry_ACU({
+                pendingCreates.push(applyPlacementToEntry_ACU({
                     comment: WRAPPER_START_COMMENT,
                     content: wrapperStartContent,
                     keys: ['TavernDB-ACU-WrapperStart-Key'],
@@ -256,31 +324,29 @@ export   async function updateReadableLorebookEntry_ACU(createIfNeeded = false, 
                     type: 'constant',
                     order: wrapperStartOrder,
                     prevent_recursion: true,
-                }, globalFixedIndexPlacement)]);
-                logDebug_ACU('Created wrapper start entry.');
+                }, globalFixedIndexPlacement));
+                logDebug_ACU('Queued creation for wrapper start entry.');
             } else {
-                const wrapperStartNeedsUpdate =
-                    wrapperStartEntry.content !== wrapperStartContent ||
-                    wrapperStartEntry.enabled !== true ||
-                    wrapperStartEntry.type !== 'constant' ||
-                    wrapperStartEntry.prevent_recursion !== true ||
-                    getEntryOrderNumber_ACU(wrapperStartEntry) !== wrapperStartOrder ||
-                    !isEntryPlacementMatched_ACU(wrapperStartEntry, globalFixedIndexPlacement);
-                if (wrapperStartNeedsUpdate) {
-                    await gwSetLorebookEntries_ACU(primaryLorebookName, [
+                const upToDate = isLorebookEntryFieldsMatched_ACU(
+                    wrapperStartEntry,
+                    { content: wrapperStartContent, enabled: true, type: 'constant', prevent_recursion: true },
+                    globalFixedIndexPlacement,
+                    { ignoreKeys: true },
+                );
+                if (!upToDate) {
+                    pendingUpdates.push(buildExistingEntryUpdatePatch_ACU(
+                        wrapperStartEntry,
                         applyPlacementToEntry_ACU({
-                            uid: wrapperStartEntry.uid,
                             content: wrapperStartContent,
                             enabled: true,
                             type: 'constant',
-                            order: wrapperStartOrder,
                             prevent_recursion: true,
-                        }, globalFixedIndexPlacement)
-                    ]);
+                        }, globalFixedIndexPlacement),
+                    ));
                 }
             }
 
-            // [新增] 创建或更新 MemoryStart 条目（整合总结表表头）
+            // [新增] 创建或更新 MemoryStart / MemoryEnd 条目（整合总结表表头）
             const MEMORY_START_COMMENT = isoPrefix + (isImport ? `${IMPORT_PREFIX}TavernDB-ACU-MemoryStart` : 'TavernDB-ACU-MemoryStart');
             const MEMORY_END_COMMENT = isoPrefix + (isImport ? `${IMPORT_PREFIX}TavernDB-ACU-MemoryEnd` : 'TavernDB-ACU-MemoryEnd');
             const memoryStartEntry = entries.find(e => e.comment === MEMORY_START_COMMENT);
@@ -291,17 +357,10 @@ export   async function updateReadableLorebookEntry_ACU(createIfNeeded = false, 
             
             if (!hasSummaryData) {
                 // [修复] 没有总结表数据时，删除已存在的 MemoryStart/MemoryEnd 条目
-                const memoryEntriesToDelete = [];
-                if (memoryStartEntry) memoryEntriesToDelete.push(memoryStartEntry.uid);
-                if (memoryEndEntry) memoryEntriesToDelete.push(memoryEndEntry.uid);
-                
-                if (memoryEntriesToDelete.length > 0) {
-                    await gwDeleteLorebookEntries_ACU(primaryLorebookName, memoryEntriesToDelete);
-                    logDebug_ACU(`Deleted ${memoryEntriesToDelete.length} MemoryStart/MemoryEnd entries because summary table is empty.`);
-                }
+                if (memoryStartEntry) pendingDeletes.push(memoryStartEntry.uid);
+                if (memoryEndEntry) pendingDeletes.push(memoryEndEntry.uid);
             } else {
                 // 有总结表数据时，正常创建或更新 MemoryStart/MemoryEnd 条目
-                // 准备总结表表头内容
                 let summaryHeaderContent = '';
                 const summaryHeaders = getSheetColumnProjection_ACU(summaryTable).visibleColumns
                     .filter(column => column.sourceIndex > 0)
@@ -310,106 +369,114 @@ export   async function updateReadableLorebookEntry_ACU(createIfNeeded = false, 
                     summaryHeaderContent = `# ${summaryTable.name}\n\n| ${summaryHeaders.join(' | ')} |\n|${summaryHeaders.map(() => '---').join('|')}|`;
                 }
                 
-                // 构建 MemoryStart 条目内容
                 let memoryStartContent = '<过往记忆>\n\nDưới đây là những ký ức quá khứ liên quan đến cốt truyện hiện tại mà bạn nhớ lại; hãy đặc biệt chú ý đến thời gian được đánh dấu của ký ức đó, phân tích mức độ liên quan với cốt truyện hiện tại, và hòa nhập chúng một cách hoàn hảo vào phần viết cốt truyện của lượt này:\n\n';
                 if (summaryHeaderContent) {
                     memoryStartContent += summaryHeaderContent + '\n\n';
                 }
 
-                // =========================
-                // [总结表] 3-depth 成组对齐：
-                // - MemoryStart / 总结行条目 / MemoryEnd 只占用连续 3 个 order(深度)
-                // - 这 3 个深度不能与任何已有条目重合，且必须紧挨在一起
-                // =========================
                 const baseSummaryPrefix2 = isImport ? `${IMPORT_PREFIX}总结条目` : '总结条目';
                 const baseSmallSummaryPrefix2 = isImport ? `${IMPORT_PREFIX}小总结条目` : '小总结条目';
                 const SUMMARY_ENTRY_PREFIX2 = isoPrefix + baseSummaryPrefix2;
                 const SMALL_SUMMARY_PREFIX2 = isoPrefix + baseSmallSummaryPrefix2;
-                const summaryOrderBlockBase = allocConsecutiveOrderBlock_ACU(usedOrders, 3, Math.max(1, summaryFixedEntryPlacement.order - 1), 1, 99999);
-                const memoryStartOrder = summaryOrderBlockBase;
-                const summaryDataOrder = summaryOrderBlockBase + 1;
-                const memoryEndOrder = summaryOrderBlockBase + 2;
-
-                // 将"总结条目/小总结条目"统一挪到 summaryDataOrder（多条共用同一深度）
-                const summaryEntriesToReorder = entries.filter(e => {
+                const summaryEntriesToCheck = entries.filter(e => {
                     const c = e?.comment || '';
                     return c.startsWith(SUMMARY_ENTRY_PREFIX2) || c.startsWith(SMALL_SUMMARY_PREFIX2);
                 });
-                if (summaryEntriesToReorder.length > 0) {
-                    await gwSetLorebookEntries_ACU(
-                        primaryLorebookName,
-                        summaryEntriesToReorder.map(e => applyPlacementToEntry_ACU({ uid: e.uid, order: summaryDataOrder }, summaryFixedEntryPlacement))
-                    );
+
+                // 已有 MemoryStart/MemoryEnd 保持原 order；仅在缺失需新建时分配 3 连续区块。
+                const needsMemoryBlockAlloc = !memoryStartEntry || !memoryEndEntry;
+                let memoryStartOrder = 0;
+                let summaryDataOrder = 0;
+                let memoryEndOrder = 0;
+                if (needsMemoryBlockAlloc) {
+                    const summaryOrderBlockBase = allocConsecutiveOrderBlock_ACU(usedOrders, 3, Math.max(1, summaryFixedEntryPlacement.order - 1), 1, 99999);
+                    memoryStartOrder = summaryOrderBlockBase;
+                    summaryDataOrder = summaryOrderBlockBase + 1;
+                    memoryEndOrder = summaryOrderBlockBase + 2;
+                    for (const e of summaryEntriesToCheck) {
+                        if (getEntryOrderNumber_ACU(e) !== summaryDataOrder || !isEntryPlacementMatched_ACU(e, summaryFixedEntryPlacement)) {
+                            pendingUpdates.push(applyPlacementToEntry_ACU({ uid: e.uid, order: summaryDataOrder }, summaryFixedEntryPlacement));
+                        }
+                    }
+                } else {
+                    // 已有条目不改 order，仅在 placement 偏离时同步位置属性。
+                    for (const e of summaryEntriesToCheck) {
+                        if (!isEntryPlacementMatched_ACU(e, summaryFixedEntryPlacement)) {
+                            pendingUpdates.push(buildExistingEntryUpdatePatch_ACU(
+                                e,
+                                applyPlacementToEntry_ACU({}, summaryFixedEntryPlacement),
+                            ));
+                        }
+                    }
                 }
                 
                 if (!memoryStartEntry) {
-                    // 创建新条目
-                    await gwCreateLorebookEntries_ACU(primaryLorebookName, [applyPlacementToEntry_ACU({
-                            comment: MEMORY_START_COMMENT,
-                            content: memoryStartContent,
-                            keys: ['AM'],
-                            enabled: true,
-                            type: 'keyword',
-                            order: memoryStartOrder,
-                            prevent_recursion: true,
-                        }, summaryFixedIndexPlacement)]);
+                    pendingCreates.push(applyPlacementToEntry_ACU({
+                        comment: MEMORY_START_COMMENT,
+                        content: memoryStartContent,
+                        keys: ['AM'],
+                        enabled: true,
+                        type: 'keyword',
+                        order: memoryStartOrder,
+                        prevent_recursion: true,
+                    }, summaryFixedIndexPlacement));
                 } else {
-                    // 更新现有条目（内容/深度）
-                    const needsUpdate =
-                        (memoryStartEntry.content !== memoryStartContent) ||
-                        (getEntryOrderNumber_ACU(memoryStartEntry) !== memoryStartOrder) ||
-                        !isEntryPlacementMatched_ACU(memoryStartEntry, summaryFixedIndexPlacement);
-                    if (needsUpdate) {
-                        await gwSetLorebookEntries_ACU(primaryLorebookName, [{
-                            ...applyPlacementToEntry_ACU({
-                                uid: memoryStartEntry.uid,
+                    const upToDate = isLorebookEntryFieldsMatched_ACU(
+                        memoryStartEntry,
+                        { content: memoryStartContent, enabled: true, type: 'keyword', prevent_recursion: true },
+                        summaryFixedIndexPlacement,
+                        { ignoreKeys: true },
+                    );
+                    if (!upToDate) {
+                        pendingUpdates.push(buildExistingEntryUpdatePatch_ACU(
+                            memoryStartEntry,
+                            applyPlacementToEntry_ACU({
                                 content: memoryStartContent,
-                                order: memoryStartOrder,
                                 enabled: true,
                                 type: 'keyword',
                                 prevent_recursion: true,
                                 keys: memoryStartEntry.keys || memoryStartEntry.key || ['AM'],
-                            }, summaryFixedIndexPlacement)
-                        }]);
+                            }, summaryFixedIndexPlacement),
+                        ));
                     }
                 }
 
-                // [新增] 创建 MemoryEnd 条目
                 if (!memoryEndEntry) {
-                    await gwCreateLorebookEntries_ACU(primaryLorebookName, [applyPlacementToEntry_ACU({
-                            comment: MEMORY_END_COMMENT,
-                            content: '</过往记忆>',
-                            keys: ['AM'],
-                            enabled: true,
-                            type: 'keyword',
-                            order: memoryEndOrder,
-                            prevent_recursion: true,
-                        }, summaryFixedIndexPlacement)]);
+                    pendingCreates.push(applyPlacementToEntry_ACU({
+                        comment: MEMORY_END_COMMENT,
+                        content: '</过往记忆>',
+                        keys: ['AM'],
+                        enabled: true,
+                        type: 'keyword',
+                        order: memoryEndOrder,
+                        prevent_recursion: true,
+                    }, summaryFixedIndexPlacement));
                 } else {
-                    const needsUpdate =
-                        (getEntryOrderNumber_ACU(memoryEndEntry) !== memoryEndOrder) ||
-                        !isEntryPlacementMatched_ACU(memoryEndEntry, summaryFixedIndexPlacement);
-                    if (needsUpdate) {
-                        await gwSetLorebookEntries_ACU(primaryLorebookName, [{
-                            ...applyPlacementToEntry_ACU({
-                                uid: memoryEndEntry.uid,
-                                order: memoryEndOrder,
+                    const upToDate = isLorebookEntryFieldsMatched_ACU(
+                        memoryEndEntry,
+                        { content: '</过往记忆>', enabled: true, type: 'keyword', prevent_recursion: true },
+                        summaryFixedIndexPlacement,
+                        { ignoreKeys: true },
+                    );
+                    if (!upToDate) {
+                        pendingUpdates.push(buildExistingEntryUpdatePatch_ACU(
+                            memoryEndEntry,
+                            applyPlacementToEntry_ACU({
+                                content: '</过往记忆>',
                                 enabled: true,
                                 type: 'keyword',
                                 prevent_recursion: true,
                                 keys: memoryEndEntry.keys || memoryEndEntry.key || ['AM'],
-                            }, summaryFixedIndexPlacement)
-                        }]);
+                            }, summaryFixedIndexPlacement),
+                        ));
                     }
                 }
             } // end of hasSummaryData
 
-            // [新增] 创建 WrapperEnd 条目
-            // [修复2026-03-29] 使用 globalWrapperBlockBase + 2 作为 wrapperEndOrder（已在上方通过 allocConsecutiveOrderBlock_ACU 分配）
-            const wrapperEndEntry = entries.find(e => e.comment === WRAPPER_END_COMMENT);
+            // [新增] 创建或按需更新 WrapperEnd 条目
             const wrapperEndContent = '</最新数据与记录>';
             if (!wrapperEndEntry) {
-                await gwCreateLorebookEntries_ACU(primaryLorebookName, [applyPlacementToEntry_ACU({
+                pendingCreates.push(applyPlacementToEntry_ACU({
                     comment: WRAPPER_END_COMMENT,
                     content: wrapperEndContent,
                     keys: ['TavernDB-ACU-WrapperEnd-Key'],
@@ -417,30 +484,43 @@ export   async function updateReadableLorebookEntry_ACU(createIfNeeded = false, 
                     type: 'constant',
                     order: wrapperEndOrder,
                     prevent_recursion: true,
-                }, globalFixedIndexPlacement)]);
-                logDebug_ACU('Created wrapper end entry.');
+                }, globalFixedIndexPlacement));
+                logDebug_ACU('Queued creation for wrapper end entry.');
             } else {
-                const wrapperEndNeedsUpdate =
-                    wrapperEndEntry.content !== wrapperEndContent ||
-                    wrapperEndEntry.enabled !== true ||
-                    wrapperEndEntry.type !== 'constant' ||
-                    wrapperEndEntry.prevent_recursion !== true ||
-                    getEntryOrderNumber_ACU(wrapperEndEntry) !== wrapperEndOrder ||
-                    !isEntryPlacementMatched_ACU(wrapperEndEntry, globalFixedIndexPlacement);
-                if (wrapperEndNeedsUpdate) {
-                    await gwSetLorebookEntries_ACU(primaryLorebookName, [
+                const upToDate = isLorebookEntryFieldsMatched_ACU(
+                    wrapperEndEntry,
+                    { content: wrapperEndContent, enabled: true, type: 'constant', prevent_recursion: true },
+                    globalFixedIndexPlacement,
+                    { ignoreKeys: true },
+                );
+                if (!upToDate) {
+                    pendingUpdates.push(buildExistingEntryUpdatePatch_ACU(
+                        wrapperEndEntry,
                         applyPlacementToEntry_ACU({
-                            uid: wrapperEndEntry.uid,
                             content: wrapperEndContent,
                             enabled: true,
                             type: 'constant',
-                            order: wrapperEndOrder,
                             prevent_recursion: true,
-                        }, globalFixedIndexPlacement)
-                    ]);
+                        }, globalFixedIndexPlacement),
+                    ));
                 }
             }
+
+            if (pendingDeletes.length > 0) {
+                await store.remove(primaryLorebookName, pendingDeletes);
+                logDebug_ACU(`Deleted ${pendingDeletes.length} obsolete global/memory lorebook entries.`);
+            }
+            if (pendingUpdates.length > 0) {
+                await store.set(primaryLorebookName, pendingUpdates);
+                logDebug_ACU(`Updated ${pendingUpdates.length} global/memory lorebook entries.`);
+            }
+            if (pendingCreates.length > 0) {
+                await store.create(primaryLorebookName, pendingCreates);
+                logDebug_ACU(`Created ${pendingCreates.length} global/memory lorebook entries.`);
+            }
+            }
         } catch(error) {
+            if (entryStore) throw error;
             // not-found 属于目标世界书重命名/切换期间的瞬态形态：注入本身可跳过（下次
             // 触发会按新解析结果重建条目），只记 warn；其余失败仍按 error 上报。
             if (classifyLorebookReadError_ACU(error) === 'lorebook_not_found') {
@@ -448,7 +528,19 @@ export   async function updateReadableLorebookEntry_ACU(createIfNeeded = false, 
             } else {
                 logError_ACU('Failed to get or update readable lorebook entry:', error);
             }
+            if (throwOnFailure) {
+                failures.push({ stage: 'readable_entries', error });
+            }
         }
+    }
+    if (throwOnFailure && failures.length > 0) {
+        if (failures.length === 1 && failures[0].error instanceof Error) {
+            throw failures[0].error;
+        }
+        const detail = failures
+            .map(item => `${item.stage}: ${item.error instanceof Error ? item.error.message : String(item.error)}`)
+            .join('; ');
+        throw new Error(`Đồng bộ mục sổ thế giới thất bại (${failures.length} mục): ${detail}`);
     }
   }
 
@@ -627,7 +719,7 @@ export async function refreshMergedDataAndNotify_ACU(options: { canonicalData?: 
         const quarantined = consumeLastMergeQuarantinedSheetKeys_ACU();
         if (quarantined.length > 0) {
             degraded = true;
-            logWarn_ACU(`[数据加载] 表格合并已隔离 ${quarantined.length} 张异常表：${quarantined.join('、')}，其余表正常加载。`);
+            logError_ACU(`[数据加载] 表格合并已隔离 ${quarantined.length} 张异常表：${quarantined.join('、')}，其余表正常加载。`);
         }
         const mergeWarnings = consumeLastMergeWarnings_ACU();
         mergeWarnings.forEach(w => logWarn_ACU(w));
@@ -641,6 +733,7 @@ export async function refreshMergedDataAndNotify_ACU(options: { canonicalData?: 
     // 当回溯找不到任何表格数据时（mergedData 为 null），
     // 优先用"已保存指导表的物化结构（不展开 seedRows）"作为基底；
     // 若不存在指导表，才使用"模板结构（不展开预置数据）"。
+    const fromTemplateFallback = !mergedData;
     if (!mergedData) {
         const currentIsolationKey = getCurrentIsolationKey_ACU();
         const guide = getChatSheetGuideDataForIsolationKey_ACU(currentIsolationKey);
@@ -689,7 +782,7 @@ export async function refreshMergedDataAndNotify_ACU(options: { canonicalData?: 
         }
         if (normalization.errors.length > 0) {
             degraded = true;
-            logWarn_ACU(`[数据修复] 发现 ${normalization.errors.length} 条无法自动合并的表格行问题。`);
+            logError_ACU(`[数据修复] 发现 ${normalization.errors.length} 条无法自动合并的表格行问题。`);
         }
 
         if (normalization.removedRows.length > 0) {
@@ -707,7 +800,7 @@ export async function refreshMergedDataAndNotify_ACU(options: { canonicalData?: 
                     degraded = true;
                 }
                 if (cleanupResult.status === 'failed') {
-                    logWarn_ACU('[数据修复] 空 row_id 已从内存数据移除，但 V2 shard 自愈持久化失败。', cleanupResult.error);
+                    logError_ACU('[数据修复] 空 row_id 已从内存数据移除，但 V2 shard 自愈持久化失败。', cleanupResult.error);
                 }
             }
         }
@@ -725,17 +818,20 @@ export async function refreshMergedDataAndNotify_ACU(options: { canonicalData?: 
     }
           
     // 更新世界书
+    let worldbookRefreshFailed = false;
     try {
-        await updateReadableLorebookEntry_ACU(true, false, null, mergedData);
+        await updateReadableLorebookEntry_ACU(true, false, null, mergedData, { throwOnFailure: true });
         logDebug_ACU('Updated worldbook entries with merged data.');
     } catch (error) {
         degraded = true;
-        logWarn_ACU('[数据恢复] 表格数据已加载到内存，但世界书刷新失败；保留可读和可导出数据。', error);
+        worldbookRefreshFailed = true;
+        logError_ACU('[数据恢复] 表格数据已加载到内存，但世界书刷新失败；保留可读和可导出数据。', error);
     }
 
     // 返回结果，UI 通知由 presentation 层调用方负责
     return {
         mergedData,
+        fromTemplateFallback,
         integrityFixed,
         removedNullRowCount,
         canonicalIssues,
@@ -743,6 +839,7 @@ export async function refreshMergedDataAndNotify_ACU(options: { canonicalData?: 
         nullRowCleanupPersisted,
         ...(nullRowCleanupError ? { nullRowCleanupError } : {}),
         ...(nullRowCleanupMessageIndex !== undefined ? { nullRowCleanupMessageIndex } : {}),
+        ...(worldbookRefreshFailed ? { worldbookRefreshFailed } : {}),
     };
   }
 
@@ -776,8 +873,8 @@ export   async function loadAllChatMessages_ACU() {
 function normalizeWorldbookListNames_ACU(bookList: unknown): string[] {
       if (!Array.isArray(bookList)) return [];
       return bookList
-          .map(item => String(typeof item === 'object' && item !== null ? (item as any).name || '' : item || '').trim())
-          .filter(Boolean);
+          .map(item => String(typeof item === 'object' && item !== null ? (item as any).name || '' : item || ''))
+          .filter(name => name.trim());
 }
 
 export   async function getWorldbookNames_ACU() {
@@ -806,6 +903,7 @@ export interface StrictLorebookReadContext_ACU {
   runId: string;
   bookEntriesPromises: Map<string, Promise<StrictLorebookBookReadResult_ACU>>;
   availableBookNamesPromise?: Promise<string[]>;
+  assertCurrent?: (bookNames?: string[]) => Promise<void>;
   isActive?: () => boolean;
   isAborted?: () => boolean;
 }
@@ -876,8 +974,8 @@ export function summarizeStrictLorebookReadError_ACU(error: unknown) {
 
 function normalizeRequestedLorebookNames_ACU(bookNames: unknown): string[] {
   return [...new Set((Array.isArray(bookNames) ? bookNames : [])
-    .map(name => String(name || '').trim())
-    .filter(Boolean))];
+    .map(name => String(name || ''))
+    .filter(name => name.trim()))];
 }
 
 function cloneLorebookReadValue_ACU(value: any): any {
@@ -914,6 +1012,7 @@ async function readStrictLorebookBook_ACU(bookName: string, context?: StrictLore
   const beforeStatus = getStrictLorebookContextStatus_ACU(context);
   if (beforeStatus) return { bookName, status: beforeStatus, entries: [] };
   try {
+    await context?.assertCurrent?.();
     const entries = await gwGetLorebookEntriesRequired_ACU(bookName);
     const afterStatus = getStrictLorebookContextStatus_ACU(context);
     if (afterStatus) return { bookName, status: afterStatus, entries: [] };
@@ -921,17 +1020,32 @@ async function readStrictLorebookBook_ACU(bookName: string, context?: StrictLore
   } catch (error) {
     const failureStatus = getStrictLorebookContextStatus_ACU(context);
     if (failureStatus) return { bookName, status: failureStatus, entries: [] };
+    const category = classifyLorebookReadError_ACU(error);
+    if (category === 'aborted' || category === 'scope_changed') return { bookName, status: category, entries: [] };
     return { bookName, status: 'read_failed', entries: [], errorCategory: classifyStrictLorebookReadError_ACU(error) };
   }
 }
 
 async function getStrictLorebookBookRead_ACU(bookName: string, context?: StrictLorebookReadContext_ACU): Promise<StrictLorebookBookReadResult_ACU> {
   if (!context) return readStrictLorebookBook_ACU(bookName);
-  const existing = context.bookEntriesPromises.get(bookName);
-  if (existing) return existing;
-  const promise = readStrictLorebookBook_ACU(bookName, context);
-  context.bookEntriesPromises.set(bookName, promise);
-  return promise;
+  try {
+    await context.assertCurrent?.();
+    let promise = context.bookEntriesPromises.get(bookName);
+    if (!promise) {
+      promise = readStrictLorebookBook_ACU(bookName, context);
+      context.bookEntriesPromises.set(bookName, promise);
+    }
+    const result = await promise;
+    if (result.status === 'success') await context.assertCurrent?.([bookName]);
+    const status = getStrictLorebookContextStatus_ACU(context);
+    return status ? { bookName, status, entries: [] } : result;
+  } catch (error) {
+    const category = classifyLorebookReadError_ACU(error);
+    const status = getStrictLorebookContextStatus_ACU(context);
+    if (status) return { bookName, status, entries: [] };
+    if (category === 'scope_changed' || category === 'aborted') return { bookName, status: category, entries: [] };
+    return { bookName, status: 'read_failed', entries: [], errorCategory: classifyStrictLorebookReadError_ACU(error) };
+  }
 }
 
 async function getStrictLorebookAvailableBookNames_ACU(context?: StrictLorebookReadContext_ACU): Promise<string[]> {
@@ -1014,7 +1128,7 @@ export async function getLorebookEntriesStrict_ACU(bookNames: string[] = [], opt
 
 
 export   async function getLorebookEntriesByNames_ACU(bookNames: string[] = []) {
-      const uniqueNames = [...new Set((Array.isArray(bookNames) ? bookNames : []).map((name: string) => String(name || '').trim()).filter(Boolean))];
+      const uniqueNames = normalizeRequestedLorebookNames_ACU(bookNames);
       let readTargets = uniqueNames.map(requestedName => ({ requestedName, hostName: requestedName }));
       const entriesMap: Record<string, any[]> = {};
       const canUseTavernHelper = isWorldbookApiAvailable_ACU();
@@ -1039,7 +1153,7 @@ export   async function getLorebookEntriesByNames_ACU(bookNames: string[] = []) 
               });
           }
       } catch (_e) {
-          // listLorebooks_ACU 失败时降级为不过滤，让下方原有的 try-catch 兜底
+          throw _e;
       }
 
       if (!canUseTavernHelper) {
@@ -1061,14 +1175,14 @@ export   async function getLorebookEntriesByNames_ACU(bookNames: string[] = []) 
               }
               // 返回键保留调用方请求名称以兼容现有接口；条目 book 使用真实宿主名称。
               entriesMap[requestedName] = Array.isArray(entries) ? entries.map((entry: any) => ({ ...entry, book: hostName })) : [];
-          } catch {
+          } catch (error) {
               logWarn_ACU('[Worldbook] 获取世界书条目失败，忽略该书并继续。', {
                   phase: 'read_entries',
                   attempt: 1,
                   bookName: requestedName,
                   error: { category: 'read_failed' },
               });
-              entriesMap[requestedName] = [];
+              throw error;
           }
       }
       return entriesMap;
@@ -1196,7 +1310,7 @@ function decorateWorldbookEntryStateView_ACU(
 
 export   async function collectCombinedWorldbookEntriesByStrategy_ACU(options: any = {}) {
       const logPrefix = String(options?.logPrefix || '[Worldbook]');
-      const bookNames: string[] = [...new Set<string>((Array.isArray(options?.bookNames) ? options.bookNames : []).map((name: any) => String(name || '').trim()).filter(Boolean))];
+      const bookNames = normalizeRequestedLorebookNames_ACU(options?.bookNames);
       const excludeEntry = typeof options?.excludeEntry === 'function' ? options.excludeEntry : () => false;
       const entryScope = typeof options?.entryScope === 'function' ? options.entryScope : () => true;
       const includeEntry = typeof options?.includeEntry === 'function' ? options.includeEntry : () => true;
@@ -1397,12 +1511,11 @@ export   async function getCombinedWorldbookContent_ACU(initialScanTextOverride 
     const excludeImportTaggedEntries = options?.excludeImportTaggedEntries === true;
     const includeGeneratedEntries = options?.includeGeneratedEntries === true;
     const agentGreenlightKeySet = new Set((Array.isArray(options?.agentGreenlights) ? options.agentGreenlights : [])
-        .map((ref: any) => `${String(ref?.bookName || '').trim()}\u0000${String(ref?.uid || '').trim()}`)
+        .map((ref: any) => `${String(ref?.bookName || '')}\u0000${String(ref?.uid || '').trim()}`)
         .filter((key: string) => !key.startsWith('\u0000') && !key.endsWith('\u0000')));
 
     if (!isWorldbookApiAvailable_ACU()) {
-        logWarn_ACU('[ACU] Worldbook API not available, cannot get worldbook content.');
-        return '';
+        throw new WorldbookReadError_ACU('api_unavailable', 'entries');
     }
 
     try {
@@ -1415,12 +1528,12 @@ export   async function getCombinedWorldbookContent_ACU(initialScanTextOverride 
                 const charLorebooks = await getCharLorebooks_ACU({ type: 'all' });
                 if (charLorebooks.primary) bookNames.push(charLorebooks.primary);
                 if (charLorebooks.additional?.length) bookNames.push(...charLorebooks.additional);
-            } catch {
+            } catch (error) {
                 logError_ACU('[Worldbook] 获取角色世界书失败:', {
                     phase: 'resolve_character',
                     error: { category: 'read_failed' },
                 });
-                return '';
+                throw error;
             }
         }
 
@@ -1442,7 +1555,7 @@ export   async function getCombinedWorldbookContent_ACU(initialScanTextOverride 
             entryScope: typeof options?.entryScope === 'function' ? options.entryScope : undefined,
             includeEntry: (entry: any) => {
                 const comment = entry.comment || '';
-                const isAgentGreenlight = agentGreenlightKeySet.has(`${String(entry.bookName || '').trim()}\u0000${String(entry.uid || '').trim()}`);
+                const isAgentGreenlight = agentGreenlightKeySet.has(`${String(entry.bookName || '')}\u0000${String(entry.uid || '').trim()}`);
                 if (isAgentGreenlight) return true;
                 if (!includeGeneratedEntries && comment.startsWith('TavernDB-ACU-')) return false;
                 if (!includeGeneratedEntries && isPersonEntryComment_ACU(comment)) return false;
@@ -1452,7 +1565,7 @@ export   async function getCombinedWorldbookContent_ACU(initialScanTextOverride 
                 return true;
             },
             isSelected: (entry: any) => {
-                const isAgentGreenlight = agentGreenlightKeySet.has(`${String(entry.bookName || '').trim()}\u0000${String(entry.uid || '').trim()}`);
+                const isAgentGreenlight = agentGreenlightKeySet.has(`${String(entry.bookName || '')}\u0000${String(entry.uid || '').trim()}`);
                 if (isAgentGreenlight) return true;
                 if (!hasAnySelection) return true;
                 const list = enabledEntriesMap?.[entry.bookName];
@@ -1461,7 +1574,7 @@ export   async function getCombinedWorldbookContent_ACU(initialScanTextOverride 
                 return list.includes(entry.uid);
             },
             forceIncludeEntry: (entry: any) => {
-                return agentGreenlightKeySet.has(`${String(entry.bookName || '').trim()}\u0000${String(entry.uid || '').trim()}`);
+                return agentGreenlightKeySet.has(`${String(entry.bookName || '')}\u0000${String(entry.uid || '').trim()}`);
             },
             onEntriesFiltered: (entries: any[]) => {
                 if (excludeImportTaggedEntries) {
@@ -1471,7 +1584,10 @@ export   async function getCombinedWorldbookContent_ACU(initialScanTextOverride 
         });
 
     } catch (error) {
-        logError_ACU(`[ACU] An error occurred while processing worldbook logic:`, error);
-        return ''; // Return empty string on error to prevent breaking the generation.
+        logError_ACU('[Worldbook] 世界书内容读取失败:', {
+            phase: 'worldbook_content',
+            error: sharedSummarizeStrictLorebookReadError_ACU(error) ?? { category: classifyLorebookReadError_ACU(error) },
+        });
+        throw error;
     }
   }

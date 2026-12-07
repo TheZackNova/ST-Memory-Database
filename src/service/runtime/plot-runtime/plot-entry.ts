@@ -1,3 +1,4 @@
+import { captureTakeoverLease_ACU, isTakeoverEnabled_ACU } from '../../../shared/takeover-control';
 /**
  * service/runtime/plot-runtime/plot-entry.ts
  * 剧情推进 — 规划入口（runOptimizationLogic）
@@ -8,8 +9,7 @@ import { abortController_ACU, loopState_ACU, planningGuard_ACU, settings_ACU, _s
 import { logDebug_ACU, logError_ACU } from '../../../shared/utils';
 import { runPlotTasksRuntime_ACU } from './plot-task-engine';
 import { capturePlotRuntimeScope_ACU, summarizePlotRuntimeError_ACU, summarizePlotRuntimeScope_ACU } from './plot-runtime-scope';
-import { isFlightModeActive_ACU } from '../../flight-mode/flight-mode-state';
-import { isPlotSuppressedByFillModeForCurrentChat_ACU } from '../../fill-mode/fill-mode-gate';
+import { evaluatePlotPermissionForCurrentChat_ACU } from '../../fill-mode/fill-mode-gate';
 import { isPlotStageError_ACU } from './plot-runtime-phase';
 
 const PLOT_RUNTIME_BUILD_VERSION_ACU = (globalThis as any).__ACU_BUILD_VERSION__ || 'unknown';
@@ -23,10 +23,17 @@ function isTaskAbortedError_ACU(error: unknown): boolean {
     || (error as { message?: unknown } | null)?.message === 'TaskAbortedByUser';
 }
 
+/** 规划在途（不论入口是否持有剧情处理租约）；新发送须按忙碌拒绝。 */
+export function isPlotPlanningInFlight_ACU(): boolean {
+  return (runOptimizationLogic_ACU as any).__inFlight === true;
+}
+
   /**
    * 核心优化逻辑（纯 service 层：读数据→业务决策→写数据→构造返回值）。
    */
   export async function runOptimizationLogic_ACU(userMessage: any, options: any = {}) {
+    if (!isTakeoverEnabled_ACU()) return { success: false, skipped: true, reason: 'takeover_paused' };
+    const takeoverLease = captureTakeoverLease_ACU();
     const { originalUserInput, hasExistingUserMessage = false } = options;
     const inputForHash = originalUserInput || userMessage;
     const initialScope = capturePlotRuntimeScope_ACU();
@@ -59,12 +66,10 @@ function isTaskAbortedError_ACU(error: unknown): boolean {
         ...currentSettings,
       };
 
-      if (!plotSettings.enabled || isFlightModeActive_ACU()) {
-        return { success: false, skipped: true, reason: 'disabled' };
-      }
-      // 向量表格模式只做向量召回，不触发剧情推进（所有调用入口的兜底门控）。
-      if (isPlotSuppressedByFillModeForCurrentChat_ACU()) {
-        return { success: false, skipped: true, reason: 'fill_mode_vector' };
+      // 所有调用入口的兜底门控：只按当前对话的填表模式与剧情推进子开关判定。
+      const permission = evaluatePlotPermissionForCurrentChat_ACU();
+      if (!permission.allowed) {
+        return { success: false, skipped: true, reason: permission.reason === 'plot_disabled' ? 'disabled' : 'fill_mode_no_plot' };
       }
 
       _set_abortController_ACU(new AbortController());
@@ -75,7 +80,8 @@ function isTaskAbortedError_ACU(error: unknown): boolean {
         reportWarning: options.reportWarning,
       });
 
-      if (options.unmaskedCompatibility !== true && runtimeResult?.failedResults?.length && runtimeResult.finalMessage) {
+      takeoverLease.assertActive();
+      if (runtimeResult?.failedResults?.length && runtimeResult.finalMessage) {
         return {
           success: false, blocked: true, errorType: 'partial_failure',
           errorMessage: 'Không phải tất cả tác vụ cốt truyện đều qua nghiệm thu, đã dừng gửi nội dung chính.',

@@ -3,8 +3,11 @@
  * 从 injection-engine.ts 拆出
  */
 import { getCurrentWorldbookConfig_ACU } from '../settings/settings-readers';
+import { isVectorPipelineEnabledForCurrentChat_ACU } from '../fill-mode/fill-mode-gate';
+
 import { settings_ACU, currentChatFileIdentifier_ACU, getCurrentIsolationKey_ACU } from '../runtime/state-manager';
-import { isWorldbookApiAvailable_ACU, getLorebookEntries_ACU, setLorebookEntries_ACU, createLorebookEntries_ACU, deleteLorebookEntries_ACU } from '../../data/gateways/worldbook-gateway';
+import { isWorldbookApiAvailable_ACU, WorldbookHostApiUnavailableError_ACU } from '../../data/gateways/worldbook-gateway';
+import { liveTableWorldbookEntryStore_ACU, type TableWorldbookEntryStore_ACU } from './table-worldbook-entry-store';
 import { saveSettings_ACU } from '../settings/settings-service';
 import { getSortedSheetKeys_ACU } from '../template/chat-scope';
 import { logDebug_ACU, logError_ACU, logWarn_ACU } from '../../shared/utils';
@@ -17,8 +20,15 @@ import { splitKeywordsByComma_ACU } from './injection-engine-entries';
 import { isSqliteMode } from '../table/storage-mode';
 import { buildExternalCustomTableExportComment_ACU, type ExternalCustomTableExportMarker_ACU } from './worldbook-placeholder-classification';
 import { getSheetColumnProjection_ACU } from '../../shared/ddl-utils';
+import { isHybridAlgoRecallTagColumn_ACU, isSummaryOrOutlineTableForExport_ACU } from './chronicle-blue-light';
 import { getCurrentFlightModeState_ACU } from '../flight-mode/flight-mode-state';
 import { projectFlightModeHiddenChronicleRows_ACU } from '../flight-mode/flight-mode-hidden-rows';
+import type { FlightModeState_ACU } from '../../shared/models/flight-mode-model';
+import {
+    buildExistingEntryUpdatePatch_ACU,
+    doesCreatedEntryNeedOrderFix_ACU,
+    isLorebookEntryFieldsMatched_ACU,
+} from './entry-diff';
 import { EXPORT_HEADER_SUFFIX_ACU, EXPORT_WRAPPER_AFTER_SUFFIX_ACU, EXPORT_WRAPPER_BEFORE_SUFFIX_ACU, SUMMARY_INDEX_ENTRY_COMMENTS_ACU, buildDefaultExtraIndexEntryName_ACU, isChronicleSheetName_ACU, isImportantPersonsSheetName_ACU, isSummaryIndexEntryName_ACU, isSummarySheetName_ACU } from '../../shared/builtin-names.js';
 
 // 仅记录当前运行期成功导出的来源行身份，用于区分真实删除与无数据变化的楼层刷新。
@@ -29,18 +39,42 @@ export function __resetCustomTableExportStateForTests_ACU(): void {
     summaryIndexSourceRowsByScope_ACU.clear();
 }
 
+function getWorldbookExportVisibleColumns_ACU(table: any) {
+    const hideRecallTagColumn = isSummaryOrOutlineTableForExport_ACU(table?.name);
+    return getSheetColumnProjection_ACU(table).visibleColumns.filter(column => {
+        if (column.sourceIndex <= 0) return false;
+        if (hideRecallTagColumn && isHybridAlgoRecallTagColumn_ACU(column.header, column.physicalName)) {
+            return false;
+        }
+        return true;
+    });
+}
+
   // [新增] 处理自定义表格导出逻辑
   // [修复] 当 mergedData 为空/null 时，仍需执行"清理旧自定义导出条目"逻辑，
   // 避免删除楼层回溯到空数据时旧条目残留在世界书中。
-  export async function updateCustomTableExports_ACU(mergedData: Record<string, any> | null, isImport = false, targetLorebookOverride: string | null = null) {
-      if (!isWorldbookApiAvailable_ACU()) return;
+  export async function updateCustomTableExports_ACU(
+      mergedData: Record<string, any> | null,
+      isImport = false,
+      targetLorebookOverride: string | null = null,
+      entryStore?: TableWorldbookEntryStore_ACU,
+      flightModeOverride?: FlightModeState_ACU,
+      writeOptions?: { throwOnFailure?: boolean },
+  ) {
+      const shouldThrow = Boolean(entryStore || (writeOptions?.throwOnFailure ?? isImport));
+      if (!entryStore && !isWorldbookApiAvailable_ACU()) {
+          if (shouldThrow) throw new WorldbookHostApiUnavailableError_ACU('get_entries');
+          return;
+      }
+      const store = entryStore ?? liveTableWorldbookEntryStore_ACU;
       if (mergedData) {
-          const flightMode = getCurrentFlightModeState_ACU();
+          const flightMode = flightModeOverride ?? getCurrentFlightModeState_ACU();
           if (flightMode.enabled && flightMode.hiddenRowIds.length > 0) {
               const source = mergedData;
               try {
                   mergedData = projectFlightModeHiddenChronicleRows_ACU(source, flightMode);
               } catch (error) {
+                  if (entryStore) throw error;
                   // fail-closed：投影失败时本轮不导出纪要表，避免把已归纳的纪要重新注入世界书；只影响导出投影，不改运行时数据。
                   logWarn_ACU('[FlightMode] 世界书纪要隐藏行投影失败，本轮暂不导出纪要表。', error);
                   mergedData = Object.fromEntries(Object.entries(source)
@@ -73,9 +107,9 @@ export function __resetCustomTableExportStateForTests_ACU(): void {
       // [修改] 0TK 与交火模式允许同时启用：交火模式可保留/覆盖纪要索引内容，但 0TK 仍持续控制该条目的 enabled 状态。
       const worldbookConfig = getCurrentWorldbookConfig_ACU();
       const zeroTkOccupyMode = worldbookConfig?.zeroTkOccupyMode === true;
-      const summaryVectorIndexModeEnabled = worldbookConfig?.summaryVectorIndexModeEnabled === true;
+      const vectorPipelineEnabled = isVectorPipelineEnabledForCurrentChat_ACU();
       const extraIndexEntryEnabled = !zeroTkOccupyMode;
-      logDebug_ACU(`[CustomExport] 0TK模式=${zeroTkOccupyMode}, 交火纪要索引=${summaryVectorIndexModeEnabled}, 纪要索引条目enabled=${extraIndexEntryEnabled}`);
+      logDebug_ACU(`[CustomExport] 0TK模式=${zeroTkOccupyMode}, 向量管线=${vectorPipelineEnabled}, 纪要索引条目enabled=${extraIndexEntryEnabled}`);
 
       const summaryIndexComments = SUMMARY_INDEX_ENTRY_COMMENTS_ACU.map(base => `${isoPrefix}${base}`);
       const summaryIndexScope = JSON.stringify([
@@ -84,7 +118,7 @@ export function __resetCustomTableExportStateForTests_ACU(): void {
       const summaryIndexSourceRows = new Set<string>();
 
       try {
-          const allEntries = await getLorebookEntries_ACU(primaryLorebookName);
+          const allEntries = await store.get(primaryLorebookName);
           const usedOrders = buildUsedOrderSet_ACU(allEntries);
           
           // 1. Delete entries
@@ -95,26 +129,20 @@ export function __resetCustomTableExportStateForTests_ACU(): void {
           let knownNames = settings_ACU.knownCustomEntryNames || [];
           if (!Array.isArray(knownNames)) knownNames = [];
 
-          let uidsToDelete = allEntries
-              .filter(e => {
-                  const comment = typeof e?.comment === 'string' ? e.comment : '';
-                  if (!comment) return false;
-
-                  // 用户要求：外部导入每次导入前不清理（允许多批并存）
-                  if (isImport) return false;
-                  
-                  // 1. 检查旧版前缀 (兼容性)
-                  // LEGACY_EXPORT_PREFIX 已经包含了 isoPrefix
-                  if (comment.startsWith(LEGACY_EXPORT_PREFIX)) return true;
-
-                  // 2. 检查是否在已知列表中（仅非外部导入模式）
-                  // 只有当条目属于当前隔离环境时才删除
-                  if (comment.startsWith(isoPrefix)) {
-                      if (knownNames.includes(comment)) return true;
-                  }
-                  return false;
-              })
-              .map(e => e.uid);
+          const existingManagedEntries = allEntries.filter(e => {
+              const comment = typeof e?.comment === 'string' ? e.comment : '';
+              if (!comment) return false;
+              // 用户要求：外部导入每次导入前不清理（允许多批并存）
+              if (isImport) return false;
+              // 1. 检查旧版前缀 (兼容性)
+              if (comment.startsWith(LEGACY_EXPORT_PREFIX)) return true;
+              // 2. 检查是否在已知列表中（仅非外部导入模式）
+              if (comment.startsWith(isoPrefix)) {
+                  if (knownNames.includes(comment)) return true;
+              }
+              return false;
+          });
+          let uidsToDelete = existingManagedEntries.map(e => e.uid);
             
           // 先计算目标条目，再执行清理，避免普通刷新通过删建绕过交火正文独占。
           // 每次更新时，我们重置 knownNames 列表（仅非外部导入模式）
@@ -127,11 +155,11 @@ export function __resetCustomTableExportStateForTests_ACU(): void {
           // [修复] 如果 mergedData 为空，清理完旧条目后直接返回，不再尝试创建新条目
           if (!mergedData) {
               if (uidsToDelete.length > 0) {
-                  await deleteLorebookEntries_ACU(primaryLorebookName, uidsToDelete);
+                  await store.remove(primaryLorebookName, uidsToDelete);
               }
               logDebug_ACU('[CustomExport] mergedData 为空，已清理旧条目，跳过创建。');
               // 保存清理后的 knownNames
-              if (!isImport) {
+              if (!entryStore && !isImport) {
                   summaryIndexSourceRowsByScope_ACU.delete(summaryIndexScope);
                   settings_ACU.knownCustomEntryNames = knownNames;
                   saveSettings_ACU();
@@ -267,8 +295,7 @@ export function __resetCustomTableExportStateForTests_ACU(): void {
               const isCrossfireSummaryEntry = isSummaryIndexEntryName_ACU(extraIndexSpec.entryName);
               if (!isImport && isCrossfireSummaryEntry && marker) {
                   const table = mergedData[marker.sheetKey];
-                  const columns = getSheetColumnProjection_ACU(table).visibleColumns
-                      .filter(column => column.sourceIndex > 0);
+                  const columns = getWorldbookExportVisibleColumns_ACU(table);
                   for (const row of table.content.slice(1)) {
                       const rowId = String(row[0] ?? '').trim();
                       const hasData = columns.some(column => String(row[column.sourceIndex] ?? '').trim() !== '');
@@ -322,13 +349,15 @@ export function __resetCustomTableExportStateForTests_ACU(): void {
               if (mainEntryDisabled && !hasExtraIndexEnabled) return;
 
               const config = ensureExportConfigDefaults_ACU(table.exportConfig, table.name || sheetKey);
+              // 表格配置的 keyword 对应宿主 API 的 selective；仅转换导出值，不改模板或归档。
+              const entryType = config.entryType === 'keyword' ? 'selective' : (config.entryType || 'constant');
               const tableName = table.name;
               const sqlInjectionTemplate = isSqliteMode() && typeof config.sqlInjectionTemplate === 'string'
                   ? config.sqlInjectionTemplate.trim()
                   : '';
               const entryPlacement = normalizePlacementConfig_ACU(config.entryPlacement, DEFAULT_ENTRY_PLACEMENT_ACU);
               const extraIndexPlacement = normalizePlacementConfig_ACU(config.extraIndexPlacement, DEFAULT_EXTRA_INDEX_PLACEMENT_ACU);
-              const visibleColumns = getSheetColumnProjection_ACU(table).visibleColumns.filter(column => column.sourceIndex > 0);
+              const visibleColumns = getWorldbookExportVisibleColumns_ACU(table);
               const headers: string[] = visibleColumns.map(column => column.header);
               const rows = table.content.slice(1).map((row: any[]) => visibleColumns.map(column => row[column.sourceIndex]));
               const hasAnyNonEmptyExportCell_ACU = (row: any[]) => Array.isArray(row) && row.some((cell: any) => {
@@ -392,7 +421,7 @@ export function __resetCustomTableExportStateForTests_ACU(): void {
                       content: sqlInjectionTemplate,
                       keys,
                       enabled: true,
-                      type: config.entryType || 'constant',
+                      type: entryType,
                       prevent_recursion: config.preventRecursion !== false,
                       order: mainOrder,
                   }, entryPlacement));
@@ -489,7 +518,7 @@ export function __resetCustomTableExportStateForTests_ACU(): void {
                       postCreateOrderFixPlan.push({ comment: fullComment, order: dataOrder, placement: entryPlacement });
                       rowEntries.push(applyPlacementToEntry_ACU({
                           comment: fullComment, content: finalContent, keys: keys, enabled: true,
-                          type: config.entryType || 'constant', prevent_recursion: config.preventRecursion !== false, order: dataOrder
+                          type: entryType, prevent_recursion: config.preventRecursion !== false, order: dataOrder
                       }, entryPlacement));
                   });
 
@@ -563,7 +592,7 @@ export function __resetCustomTableExportStateForTests_ACU(): void {
                       postCreateOrderFixPlan.push({ comment: fullComment, order: cursor, placement: entryPlacement });
                       blockEntries.push(applyPlacementToEntry_ACU({
                           comment: fullComment, content: mainContent, keys: keys, enabled: true,
-                          type: config.entryType || 'constant', prevent_recursion: config.preventRecursion !== false, order: cursor++
+                          type: entryType, prevent_recursion: config.preventRecursion !== false, order: cursor++
                       }, entryPlacement));
 
                       if (useWrapperBlock && hasWrapperAfter) {
@@ -598,11 +627,11 @@ export function __resetCustomTableExportStateForTests_ACU(): void {
                   if (config.entryType === 'keyword' && keys.length === 0) return;
 
                   // [合并逻辑] 检查是否可以合并
-                  const mergeKey = `${entryName}|${config.entryType || 'constant'}|${keys.sort().join(',')}${isImport ? `|${sheetKey}` : ''}`;
+                  const mergeKey = `${entryName}|${entryType}|${keys.sort().join(',')}${isImport ? `|${sheetKey}` : ''}`;
                   
                   if (!mergedEntriesMap[mergeKey]) {
                       mergedEntriesMap[mergeKey] = {
-                          entryName: entryName, entryType: config.entryType || 'constant', keywords: keys,
+                          entryName: entryName, entryType: entryType, keywords: keys,
                           preventRecursion: config.preventRecursion !== false, sheetKeys: [], tableContents: [], tableName: String(tableName || sheetKey),
                           injectionTemplate: config.injectionTemplate, wrapperParts: wrapperParts,
                           useWrapperEntries: useWrapperEntries, entryPlacement: entryPlacement
@@ -707,54 +736,135 @@ export function __resetCustomTableExportStateForTests_ACU(): void {
           const sourceRowsRemoved = !!previousSourceRows
               && [...previousSourceRows].some(rowId => !summaryIndexSourceRows.has(rowId));
           const existingSummaryIndex = allEntries.find(entry => summaryIndexComments.includes(entry.comment));
-          const protectSummaryIndex = !isImport && summaryVectorIndexModeEnabled && !!summaryIndexPlan
+          const protectSummaryIndex = !entryStore && !isImport && vectorPipelineEnabled && !!summaryIndexPlan
               && existingSummaryIndex?.uid != null && !sourceRowsRemoved;
 
-          if (protectSummaryIndex) {
-              uidsToDelete = uidsToDelete.filter(uid => uid !== existingSummaryIndex.uid);
-              entriesToCreate.splice(entriesToCreate.indexOf(summaryIndexPlan!), 1);
-          }
-          if (uidsToDelete.length > 0) {
-              await deleteLorebookEntries_ACU(primaryLorebookName, uidsToDelete);
-              logDebug_ACU(`Deleted ${uidsToDelete.length} custom export entries (Legacy + Known).`);
-          }
-          if (protectSummaryIndex) {
-              // 只同步配置属性，不回写旧正文，避免覆盖交火在读取后产生的新结果。
-              const { content: _content, ...attributes } = summaryIndexPlan!;
-              await setLorebookEntries_ACU(primaryLorebookName, [{ ...attributes, uid: existingSummaryIndex.uid }]);
-              logDebug_ACU('[CustomExport] 交火独占纪要索引正文，保留现有条目，仅同步配置属性。');
-          } else if (!isImport && sourceRowsRemoved && summaryIndexPlan) {
-              logDebug_ACU('[CustomExport] 纪要来源行已删除或回溯，清理旧索引并按剩余数据创建。');
-          }
-
-          if (entriesToCreate.length > 0) {
-                  await createLorebookEntries_ACU(primaryLorebookName, entriesToCreate);
-              logDebug_ACU(`Successfully created ${entriesToCreate.length} new custom export entries.`);
-              // [兜底] 创建完成后强制回写 order（通过 comment 找 uid）
-              if (postCreateOrderFixPlan.length > 0) {
-                  try {
-                      const latest = await getLorebookEntries_ACU(primaryLorebookName);
-                      const byComment = new Map();
-                      latest.forEach((e: any) => { if (e?.comment) byComment.set(e.comment, e); });
-                      const updates: Record<string, any>[] = [];
-                      postCreateOrderFixPlan.forEach((p) => {
-                          const e = byComment.get(p.comment);
-                          if (e?.uid != null && Number.isFinite(p.order)) {
-                              const fixed = applyPlacementToEntry_ACU({ uid: e.uid, order: p.order }, p.placement || DEFAULT_ENTRY_PLACEMENT_ACU);
-                              updates.push(fixed);
+          if (isImport) {
+              if (entriesToCreate.length > 0) {
+                  await store.create(primaryLorebookName, entriesToCreate);
+                  logDebug_ACU(`Successfully created ${entriesToCreate.length} new custom export entries.`);
+                  if (postCreateOrderFixPlan.length > 0) {
+                      try {
+                          const latest = await store.get(primaryLorebookName);
+                          const byComment = new Map();
+                          latest.forEach((e: any) => { if (e?.comment) byComment.set(e.comment, e); });
+                          const updates: Record<string, any>[] = [];
+                          postCreateOrderFixPlan.forEach((p) => {
+                              const e = byComment.get(p.comment);
+                              if (e && doesCreatedEntryNeedOrderFix_ACU(e, p.order, p.placement || DEFAULT_ENTRY_PLACEMENT_ACU)) {
+                                  updates.push(applyPlacementToEntry_ACU({ uid: e.uid, order: p.order }, p.placement || DEFAULT_ENTRY_PLACEMENT_ACU));
+                              }
+                          });
+                          if (updates.length > 0) {
+                              await store.set(primaryLorebookName, updates);
                           }
-                      });
-                      if (updates.length > 0) {
-                          await setLorebookEntries_ACU(primaryLorebookName, updates);
+                      } catch (e) {
+                          if (entryStore) throw e;
+                          logWarn_ACU('[CustomExportOrderFix] Failed to enforce grouped orders for split exports:', e);
                       }
-                  } catch (e) {
-                      logWarn_ACU('[CustomExportOrderFix] Failed to enforce grouped orders for split exports:', e);
+                  }
+              }
+          } else {
+              // 幂等差量同步：已有条目保持原 order，字段完全一致时不写回；只给新增条目分配 order 并创建。
+              const existingByComment = new Map<string, any[]>();
+              existingManagedEntries.forEach((entry: any) => {
+                  const list = existingByComment.get(entry.comment) || [];
+                  list.push(entry);
+                  existingByComment.set(entry.comment, list);
+              });
+              const planByComment = new Map<string, { comment: string; order: number; placement?: Record<string, any> }>();
+              postCreateOrderFixPlan.forEach(p => {
+                  if (!planByComment.has(p.comment)) planByComment.set(p.comment, p);
+              });
+
+              const matchedUids = new Set<any>();
+              const entriesToUpdate: Record<string, any>[] = [];
+              const actualCreates: Record<string, any>[] = [];
+              const actualCreateOrderFixPlan: { comment: string; order: number; placement?: Record<string, any> }[] = [];
+
+              for (const desired of entriesToCreate) {
+                  const plan = planByComment.get(desired.comment);
+                  const placement = plan?.placement || DEFAULT_ENTRY_PLACEMENT_ACU;
+
+                  if (summaryIndexComments.includes(desired.comment)) {
+                      if (protectSummaryIndex && existingSummaryIndex?.uid != null) {
+                          matchedUids.add(existingSummaryIndex.uid);
+                          const candidates = existingByComment.get(desired.comment);
+                          if (candidates) {
+                              const idx = candidates.findIndex(c => c.uid === existingSummaryIndex.uid);
+                              if (idx >= 0) candidates.splice(idx, 1);
+                          }
+                          if (!isLorebookEntryFieldsMatched_ACU(existingSummaryIndex, desired as any, placement, { ignoreContent: true })) {
+                              entriesToUpdate.push(buildExistingEntryUpdatePatch_ACU(existingSummaryIndex, desired, { ignoreContent: true }));
+                          }
+                          continue;
+                      }
+                      if (sourceRowsRemoved && existingSummaryIndex?.uid != null) {
+                          // 纪要来源行已删除或回溯时显式重建索引，保持既有删旧建新契约。
+                          actualCreates.push(desired);
+                          if (plan) actualCreateOrderFixPlan.push(plan);
+                          continue;
+                      }
+                  }
+
+                  const candidates = existingByComment.get(desired.comment);
+                  const existing = candidates?.shift();
+                  if (existing?.uid != null) {
+                      matchedUids.add(existing.uid);
+                      if (!isLorebookEntryFieldsMatched_ACU(existing, desired as any, placement)) {
+                          entriesToUpdate.push(buildExistingEntryUpdatePatch_ACU(existing, desired));
+                      }
+                  } else {
+                      actualCreates.push(desired);
+                      if (plan) actualCreateOrderFixPlan.push(plan);
+                  }
+              }
+
+              uidsToDelete = existingManagedEntries
+                  .filter(e => !matchedUids.has(e.uid))
+                  .map(e => e.uid);
+
+              if (uidsToDelete.length > 0) {
+                  await store.remove(primaryLorebookName, uidsToDelete);
+                  logDebug_ACU(`Deleted ${uidsToDelete.length} custom export entries (Legacy + Known).`);
+              }
+              if (protectSummaryIndex) {
+                  logDebug_ACU('[CustomExport] 交火独占纪要索引正文，保留现有条目，仅按需同步配置属性。');
+              } else if (sourceRowsRemoved && summaryIndexPlan) {
+                  logDebug_ACU('[CustomExport] 纪要来源行已删除或回溯，清理旧索引并按剩余数据创建。');
+              }
+              if (entriesToUpdate.length > 0) {
+                  await store.set(primaryLorebookName, entriesToUpdate);
+                  logDebug_ACU(`Updated ${entriesToUpdate.length} custom export entries in-place.`);
+              }
+              if (actualCreates.length > 0) {
+                  await store.create(primaryLorebookName, actualCreates);
+                  logDebug_ACU(`Successfully created ${actualCreates.length} new custom export entries.`);
+                  if (actualCreateOrderFixPlan.length > 0) {
+                      try {
+                          const latest = await store.get(primaryLorebookName);
+                          const byComment = new Map();
+                          latest.forEach((e: any) => { if (e?.comment) byComment.set(e.comment, e); });
+                          const updates: Record<string, any>[] = [];
+                          actualCreateOrderFixPlan.forEach((p) => {
+                              const e = byComment.get(p.comment);
+                              if (e && doesCreatedEntryNeedOrderFix_ACU(e, p.order, p.placement || DEFAULT_ENTRY_PLACEMENT_ACU)) {
+                                  updates.push(applyPlacementToEntry_ACU({ uid: e.uid, order: p.order }, p.placement || DEFAULT_ENTRY_PLACEMENT_ACU));
+                              }
+                          });
+                          if (updates.length > 0) {
+                              await store.set(primaryLorebookName, updates);
+                          }
+                      } catch (e) {
+                          if (entryStore) throw e;
+                          logWarn_ACU('[CustomExportOrderFix] Failed to enforce grouped orders for split exports:', e);
+                      }
                   }
               }
           }
           
           // [新增] 更新并保存 knownCustomEntryNames（外部导入模式不写入，避免绑定第三方世界书）
-          if (!isImport) {
+          if (!entryStore && !isImport) {
           if (summaryIndexPlan) {
               summaryIndexSourceRowsByScope_ACU.set(summaryIndexScope, summaryIndexSourceRows);
           } else {
@@ -767,6 +877,8 @@ export function __resetCustomTableExportStateForTests_ACU(): void {
           }
 
       } catch (error) {
+
+          if (entryStore) throw error;
           // not-found 属于目标世界书重命名/切换期间的瞬态形态：导出条目下次触发会重建，
           // 只记 warn；其余失败仍按 error 上报。
           if (classifyLorebookReadError_ACU(error) === 'lorebook_not_found') {
@@ -774,5 +886,6 @@ export function __resetCustomTableExportStateForTests_ACU(): void {
           } else {
               logError_ACU('Failed to update custom table export entries:', error);
           }
+          if (shouldThrow) throw error;
       }
   }

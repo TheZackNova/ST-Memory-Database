@@ -13,7 +13,7 @@ import { CHRONICLE_SHEET_NAMES_ACU, GLOBAL_DATA_SHEET_NAMES_ACU, IMPORTANT_CHARA
 
 export const AGENT_TABLE_ALIASES_ACU = {
   global: [...GLOBAL_DATA_SHEET_NAMES_ACU, '总体大纲'],
-  characters: [...IMPORTANT_CHARACTERS_SHEET_NAMES_ACU, '角色表', '重要人物表', '人物表'],
+  characters: [...IMPORTANT_CHARACTERS_SHEET_NAMES_ACU, 'Bảng nhân vật', '角色表', '重要人物表', '人物表'],
   chronicles: [...CHRONICLE_SHEET_NAMES_ACU, '总结表'],
 } as const satisfies Record<string, readonly string[]>;
 

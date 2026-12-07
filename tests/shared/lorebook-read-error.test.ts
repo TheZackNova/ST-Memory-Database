@@ -131,6 +131,24 @@ describe('classifyLorebookReadError_ACU with strict-wrapped errors', () => {
     expect(classifyLorebookReadError_ACU(error)).toBe('scope_changed');
   });
 
+  it('strict read_failed 且全部书级 api_unavailable → api_unavailable，不得压扁成 unknown', () => {
+    const error = strictError([{ bookName: '角色书', errorCategory: 'api_unavailable' }]);
+    expect(classifyLorebookReadError_ACU(error)).toBe('api_unavailable');
+  });
+
+  it('strict status=api_unavailable → api_unavailable', () => {
+    const error = strictError([], 'api_unavailable');
+    expect(classifyLorebookReadError_ACU(error)).toBe('api_unavailable');
+  });
+
+  it('strict mixed api_unavailable + lorebook_not_found → unknown，保持失败关闭', () => {
+    const error = strictError([
+      { bookName: '书A', errorCategory: 'api_unavailable' },
+      { bookName: '书B', errorCategory: 'lorebook_not_found' },
+    ]);
+    expect(classifyLorebookReadError_ACU(error)).toBe('unknown');
+  });
+
   it('strict 安全摘要只输出白名单字段，不复制 message/stack', () => {
     const error = strictError([{ bookName: '旧书', errorCategory: 'lorebook_not_found' }]);
     const summary = summarizeLorebookRuntimeError_ACU(error);
@@ -156,6 +174,25 @@ describe('classifyLorebookReadError_ACU with strict-wrapped errors', () => {
     const summary = summarizeLorebookRuntimeError_ACU(error);
     expect(summary).toEqual({ category: 'api_unavailable', operation: 'get_entries' });
   });
+
+  it('宿主读取诊断仅透传安全阶段和 HTTP 状态，不复制敏感载荷', () => {
+    const error = Object.assign(new Error('敏感响应正文'), {
+      name: 'WorldbookReadError_ACU', category: 'unknown', operation: '/api/worldinfo/list',
+      reason: 'http', httpStatus: 403, responseBody: '敏感响应正文', token: '敏感凭据',
+    });
+    expect(summarizeLorebookRuntimeError_ACU(error)).toEqual({
+      category: 'unknown', operation: '/api/worldinfo/list', reason: 'http', httpStatus: 403,
+    });
+  });
+
+  it.each([
+    { reason: '敏感响应正文', httpStatus: 99 },
+    { reason: '敏感响应正文', httpStatus: 600 },
+    { reason: '敏感响应正文', httpStatus: 403.5 },
+  ])('拒绝任意原因文本和非法 HTTP 状态：%j', details => {
+    expect(summarizeLorebookRuntimeError_ACU({ category: 'unknown', ...details })).toEqual({ category: 'unknown' });
+  });
+
 
   it('已安全摘要对象规范化：不再次压缩为 unknown', () => {
     const safeSummary = {

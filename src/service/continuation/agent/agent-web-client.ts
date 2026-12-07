@@ -11,9 +11,12 @@
  * 出网只发生在这里，且只由 web-researcher 调用。所有 URL 先过域名黑名单（内网、酒馆自身、
  * 用户追加），所有响应都截断到设置上限，所有失败都以文本结果返回而不是抛错——
  * 子代理要看到失败原因才能换词重搜，而不是让整次派工崩掉。
+ * TauriTavern 只提供 `/api/search/searxng`；其余转发路径在 TT 上直接返回不可用原因，不发请求。
  */
 
 import { getHostRequestHeaders_ACU } from '../../../data/gateways/ai-gateway';
+import { abortWithReason_ACU, getAbortReason_ACU } from '../../../shared/abort-signal';
+import { isTauriTavernHost_ACU } from '../../../shared/host-detect';
 import type { ContinuationWebResearchSettings_ACU, ContinuationWebSearchProvider_ACU } from '../model';
 import type { AgentWebRefSource_ACU, AgentWebRefStatus_ACU } from './agent-model';
 
@@ -35,6 +38,8 @@ const SEARCH_RESULT_LIMIT_ACU = 8;
 const ENCYCLOPEDIA_CANDIDATE_LIMIT_ACU = 6;
 /** 百度词条卡片 abstract 请求长度上限（该接口参数）。 */
 const BAIDU_ABSTRACT_LENGTH_ACU = 3000;
+/** TT 没有 /api/search/visit 时返回给子代理的原因。 */
+const TT_VISIT_UNSUPPORTED_REASON_ACU = 'Host hiện tại (TauriTavern) không cung cấp endpoint chuyển tiếp /api/search/visit của máy chủ SillyTavern, không thể tải trang web; hãy dùng tìm kiếm SearXNG hoặc Wiki/Moegirlpedia';
 
 const MEDIAWIKI_ENDPOINTS_ACU: Record<Exclude<AgentEncyclopediaSource_ACU, 'baidu'>, { api: string; page: string }> = {
   moegirl: { api: 'https://zh.moegirl.org.cn/api.php', page: 'https://zh.moegirl.org.cn/' },
@@ -206,9 +211,17 @@ export class AgentWebClient_ACU {
   /** 直连 fetch（百科 API），带超时。 */
   private async fetchDirect_ACU(url: string, init?: RequestInit): Promise<Response> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), WEB_REQUEST_TIMEOUT_MS_ACU);
+    const timeoutSeconds = Math.round(WEB_REQUEST_TIMEOUT_MS_ACU / 1000);
+    const timer = setTimeout(() => {
+      const timeoutError = new Error(`请求超时（${timeoutSeconds}s）`);
+      timeoutError.name = 'TimeoutError';
+      abortWithReason_ACU(controller, timeoutError);
+    }, WEB_REQUEST_TIMEOUT_MS_ACU);
     try {
       return await this.dependencies.fetch(url, { ...init, signal: controller.signal });
+    } catch (error) {
+      if (controller.signal.aborted) throw getAbortReason_ACU(controller.signal, `请求超时（${timeoutSeconds}s）`);
+      throw error;
     } finally {
       clearTimeout(timer);
     }
@@ -219,6 +232,7 @@ export class AgentWebClient_ACU {
    * html=false 原样透传任意 content-type（百度 openapi 的 JSON 就靠这个）。
    */
   private async visitViaHost_ACU(url: string, html: boolean): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
+    if (isTauriTavernHost_ACU()) return { ok: false, reason: TT_VISIT_UNSUPPORTED_REASON_ACU };
     try {
       const response = await this.fetchDirect_ACU('/api/search/visit', {
         method: 'POST',
@@ -382,6 +396,9 @@ export class AgentWebClient_ACU {
   }
 
   private async searchViaHostProvider_ACU(provider: 'serper' | 'tavily', query: string): Promise<{ hits: AgentWebSearchHit_ACU[]; note: string }> {
+    if (isTauriTavernHost_ACU()) {
+      return { hits: [], note: `${provider} cần endpoint /api/search/${provider} của máy chủ SillyTavern, host hiện tại (TauriTavern) không cung cấp; hãy dùng SearXNG` };
+    }
     try {
       const response = await this.fetchDirect_ACU(`/api/search/${provider}`, {
         method: 'POST',

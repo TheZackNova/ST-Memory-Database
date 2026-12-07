@@ -8,13 +8,14 @@ import { ACU_TOAST_CATEGORY_ACU } from '../../shared/constants';
 import { logDebug_ACU } from '../../shared/utils';
 import { beginNoticeTask_ACU } from '../../shared/notice-hub';
 import { processSummaryVectorIndexBeforeGeneration_ACU, type SummaryVectorIndexRuntimeResult_ACU, type SummaryVectorIndexRuntimeOptions_ACU } from '../../service/vector/summary-vector-index-runtime';
-import { runWithAbortSignal_ACU } from '../../shared/abort-signal';
+import { runWithAbortSignal_ACU, throwIfAborted_ACU } from '../../shared/abort-signal';
 import { useToastStore } from '../../presentation-v2/stores/toast-store';
 import { rebuildCurrentSummaryVectorIndexNow_ACU } from '../../service/vector/summary-vector-index-rebuild-service';
 import { isSummaryVectorIndexSourceTextOutdated_ACU, type SummaryVectorIndexArchiveResult_ACU } from '../../service/vector/summary-vector-index-archive-service';
 import { getLatestSummaryVectorIndexSnapshotState_ACU } from '../../service/vector/summary-vector-index-state-service';
 import { validateSummaryVectorIndexConfig_ACU } from '../../service/vector/vector-memory-config';
-import { isVectorPipelineEnabledForCurrentChat_ACU } from '../../service/fill-mode/fill-mode-gate';
+import { getCurrentChatFillModeBehavior_ACU, isVectorPipelineEnabledForCurrentChat_ACU } from '../../service/fill-mode/fill-mode-gate';
+import { formatVectorIndexReason } from '../../presentation-v2/copy/error-enum-labels';
 import { showToastr_ACU } from '../theme/toast';
 
 const SUMMARY_VECTOR_REBUILD_REQUIRED_REASONS_ACU = new Set([
@@ -35,17 +36,29 @@ function shouldNotifySummaryVectorRecallFailure_ACU(result: SummaryVectorIndexRu
   return !!result && result.success === false && result.skipped !== true;
 }
 
+function getCurrentVectorIndexLabel_ACU(): { indexName: string; recallFeature: string } {
+  try {
+    if (getCurrentChatFillModeBehavior_ACU().mode === 'vector') {
+      return { indexName: 'Chỉ mục bảng vector', recallFeature: 'Truy hồi vector' };
+    }
+  } catch {
+    // 测试环境未初始化填表模式时回退默认名称
+  }
+  return { indexName: SUMMARY_VECTOR_INDEX_FEATURE_ACU, recallFeature: SUMMARY_VECTOR_RECALL_FEATURE_ACU };
+}
+
 function notifySummaryVectorRecallFailure_ACU(result: SummaryVectorIndexRuntimeResult_ACU): void {
-  const reason = String(result?.reason || 'unknown');
+  const reasonCode = String(result?.reason || 'unknown');
+  const reasonLabel = formatVectorIndexReason(reasonCode);
   const detail = String(result?.error || '').trim();
   const isVectorTable = result?.mode === 'vector';
   const title = isVectorTable ? 'Truy hồi ký ức bảng vector thất bại' : 'Truy hồi ký ức giao hỏa thất bại';
   const recovery = isVectorTable ? 'Đã thu hồi đèn xanh dương của kỷ yếu lượt này' : 'Đã khôi phục tổng quan đầy đủ của chỉ mục kỷ yếu';
   const text = detail
-    ? `${title} (${reason}): ${detail}. ${recovery}. Hãy kiểm tra giao diện Embedding / Rerank, hạn mức và cấu hình mô hình.`
-    : `${title} (${reason}). ${recovery}. Hãy kiểm tra giao diện Embedding / Rerank, hạn mức và cấu hình mô hình.`;
+    ? `${title} (${reasonLabel}): ${detail}. ${recovery}. Hãy kiểm tra API Embedding / Rerank, hạn mức và cấu hình mô hình.`
+    : `${title} (${reasonLabel}). ${recovery}. Hãy kiểm tra API Embedding / Rerank, hạn mức và cấu hình mô hình.`;
   try {
-    useToastStore().error(text, { muteable: false });
+    useToastStore().error(text, { muteable: false, code: reasonCode });
     return;
   } catch {
     showToastr_ACU('error', text);
@@ -70,28 +83,29 @@ export function shouldRebuildSummaryVectorIndexWithUI_ACU(reason: string | undef
 export async function rebuildCurrentSummaryVectorIndexWithUI_ACU(
   options: Pick<SummaryVectorIndexRuntimeOptions_ACU, 'signal' | 'assertActive'> = {},
 ): Promise<SummaryVectorIndexArchiveResult_ACU> {
-  const assertActive = () => { options.signal?.throwIfAborted(); options.assertActive?.(); };
+  const assertActive = () => { throwIfAborted_ACU(options.signal); options.assertActive?.(); };
   assertActive();
-  const task = beginNoticeTask_ACU(SUMMARY_VECTOR_INDEX_FEATURE_ACU, { detail: 'Đang dựng lại snapshot chỉ mục giao hỏa...' });
+  const { indexName } = getCurrentVectorIndexLabel_ACU();
+  const task = beginNoticeTask_ACU(indexName, { detail: `Đang dựng lại snapshot ${indexName.toLowerCase()}...` });
   try {
     const result = await rebuildCurrentSummaryVectorIndexNow_ACU(options);
     assertActive();
     if (result.success && !result.skipped) {
       showToastr_ACU(
         'success',
-        `Dựng lại snapshot chỉ mục giao hỏa hoàn tất: ${result.indexedRowCount || 0} hàng, ${result.chunkCount || 0} chunk.`,
+        `Dựng lại snapshot ${indexName.toLowerCase()} hoàn tất: ${result.indexedRowCount || 0} hàng, ${result.chunkCount || 0} phân đoạn.`,
         { acuToastCategory: ACU_TOAST_CATEGORY_ACU.PLAN_OK },
       );
       return result;
     }
     const reason = result.errors?.length
       ? result.errors.join('; ')
-      : (result.reason || 'Không có nội dung để dựng lại');
-    showToastr_ACU(result.success ? 'info' : 'error', `Snapshot chỉ mục giao hỏa chưa hoàn tất: ${reason}`);
+      : (result.reason ? formatVectorIndexReason(result.reason) : 'Không có nội dung để dựng lại');
+    showToastr_ACU(result.success ? 'info' : 'error', `Snapshot ${indexName.toLowerCase()} chưa hoàn tất: ${reason}`);
     return result;
   } catch (error: any) {
     assertActive();
-    showToastr_ACU('error', `Dựng lại snapshot chỉ mục giao hỏa thất bại: ${error?.message || 'Lỗi không xác định'}`);
+    showToastr_ACU('error', `Dựng lại snapshot ${indexName.toLowerCase()} thất bại: ${error?.message || 'Lỗi không xác định'}`);
     throw error;
   } finally {
     task.end();
@@ -130,7 +144,7 @@ export async function rebuildOutdatedSummaryVectorIndexInBackground_ACU(): Promi
         acuToastCategory: ACU_TOAST_CATEGORY_ACU.PLAN_OK,
       });
     } else {
-      const reason = result.errors?.length ? result.errors.join('；') : (result.reason || '无可重建内容');
+      const reason = result.errors?.length ? result.errors.join('; ') : (result.reason || 'Không có nội dung để dựng lại');
       logDebug_ACU(`[交火模式纪要索引] 旧源文本索引后台重建未完成：${reason}`);
     }
     return true;
@@ -149,7 +163,7 @@ export async function rebuildOutdatedSummaryVectorIndexInBackground_ACU(): Promi
 export async function processSummaryVectorIndexBeforeGenerationWithUI_ACU(
   options: SummaryVectorIndexRuntimeOptions_ACU = {},
 ): Promise<SummaryVectorIndexRuntimeResult_ACU> {
-  const assertActive = () => { options.signal?.throwIfAborted(); options.assertActive?.(); };
+  const assertActive = () => { throwIfAborted_ACU(options.signal); options.assertActive?.(); };
   assertActive();
   const task = beginNoticeTask_ACU(SUMMARY_VECTOR_RECALL_FEATURE_ACU, {
     detail: 'Đang truy hồi ký ức giao hỏa và sắp xếp lại chỉ mục kỷ yếu, vui lòng chờ...',

@@ -13,7 +13,8 @@ import {
   setLorebookEntriesRequired_ACU,
 } from '../../data/gateways/worldbook-gateway';
 import { persistTavernSettings_ACU } from '../../data/storage/tavern-storage';
-import { hashUserInput_ACU, logWarn_ACU } from '../../shared/utils';
+import { canPersistSettingsNow_ACU } from '../../shared/settings-load-readiness';
+import { hashUserInput_ACU, logError_ACU, logWarn_ACU } from '../../shared/utils';
 import { classifyLorebookReadError_ACU, summarizeLorebookRuntimeError_ACU } from '../../shared/lorebook-read-error';
 import { buildAgentWorldbookSnapshotSelectionSignature_ACU } from '../../shared/agent-worldbook-snapshot';
 import {
@@ -45,6 +46,7 @@ import {
   writeAgentWorldbookStateToWorldbook_ACU,
 } from './agent-worldbook-config-meta';
 import { runExclusiveAgentWorldbookOperation_ACU } from './agent-worldbook-operation-lock';
+import { getAgentWorldbookRuntimeRevision_ACU, resetAgentWorldbookRuntime_ACU, setAgentWorldbookNativeFallback_ACU } from './agent-worldbook-runtime-state';
 
 export interface AgentWorldbookTakeoverEntryUpdate_ACU {
   bookName: string;
@@ -97,7 +99,7 @@ interface AgentWorldbookTakeoverMeta_ACU {
 
 function normalizeBookNamesForTakeover_ACU(bookNames: unknown): string[] {
   if (!Array.isArray(bookNames)) return [];
-  return [...new Set(bookNames.map(name => String(name || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  return [...new Set<string>(bookNames.filter((name): name is string => typeof name === 'string' && !!name.trim()))].sort((a, b) => a.localeCompare(b));
 }
 
 function normalizeCommentText_ACU(comment: unknown): string {
@@ -149,7 +151,7 @@ function normalizeAgentWorldbookRefs_ACU(greenlights: unknown): AgentWorldbookFi
 
   for (const ref of greenlights) {
     if (!ref || typeof ref !== 'object') continue;
-    const bookName = String((ref as any).bookName || '').trim();
+    const bookName = String((ref as any).bookName || '');
     const uid = (ref as any).uid;
     if (!bookName || !hasValidWorldbookUid_ACU(uid)) continue;
     const key = `${bookName}\u0000${String(uid).trim()}`;
@@ -167,7 +169,7 @@ function buildSnapshotUidSetByBook_ACU(snapshot: AgentWorldbookControlSnapshot_A
   if (snapshot.active !== true) return uidSetByBook;
 
   for (const [bookName, entries] of Object.entries(snapshot.books || {})) {
-    const normalizedBookName = String(bookName || '').trim();
+    const normalizedBookName = String(bookName || '');
     if (!normalizedBookName || !Array.isArray(entries)) continue;
     const uidSet = new Set<string>();
     for (const entry of entries) {
@@ -183,7 +185,7 @@ function buildSnapshotUidSetByBook_ACU(snapshot: AgentWorldbookControlSnapshot_A
 function buildAllowedFinalGreenlightKeySet_ACU(greenlights: AgentWorldbookFinalGreenlightRef_ACU[], snapshotUidSetByBook: Map<string, Set<string>>): Set<string> {
   const allowed = new Set<string>();
   for (const ref of greenlights) {
-    const bookName = String(ref.bookName || '').trim();
+    const bookName = String(ref.bookName || '');
     const uid = String(ref.uid).trim();
     if (!snapshotUidSetByBook.get(bookName)?.has(uid)) continue;
     allowed.add(`${bookName}\u0000${uid}`);
@@ -206,7 +208,7 @@ function isFinalGenerationBlueLightEntry_ACU(entry: Record<string, any>): boolea
 }
 
 function buildFinalGreenlightKey_ACU(bookName: string, uid: unknown): string {
-  return `${String(bookName || '').trim()}\u0000${String(uid ?? '').trim()}`;
+  return `${String(bookName || '')}\u0000${String(uid ?? '').trim()}`;
 }
 
 /**
@@ -287,7 +289,7 @@ function mergeSnapshotBooks_ACU(
   const mergedBooks: Record<string, AgentWorldbookControlSnapshotEntry_ACU[]> = {};
   for (const books of [existingBooks, candidateBooks]) {
     for (const [bookName, entries] of Object.entries(books || {})) {
-      const normalizedBookName = String(bookName || '').trim();
+      const normalizedBookName = String(bookName || '');
       if (!normalizedBookName || !Array.isArray(entries)) continue;
       const mergedEntries = mergedBooks[normalizedBookName] || (mergedBooks[normalizedBookName] = []);
       const entryIndexByUid = new Map(mergedEntries.map((entry, index) => [String(entry?.uid), index]));
@@ -313,7 +315,7 @@ function setSnapshotEntryStatusByUpdates_ACU(
 ): Record<string, AgentWorldbookControlSnapshotEntry_ACU[]> {
   const uidsByBook = new Map<string, Set<string>>();
   for (const update of updates) {
-    const bookName = String(update.bookName || '').trim();
+    const bookName = String(update.bookName || '');
     if (!bookName || !hasValidWorldbookUid_ACU(update.uid)) continue;
     const uids = uidsByBook.get(bookName) || new Set<string>();
     uids.add(String(update.uid));
@@ -461,7 +463,9 @@ function clearLegacyPlotAgentWorldbookSnapshot_ACU(): boolean {
   if (!settings_ACU.plotSettings || typeof settings_ACU.plotSettings !== 'object') return false;
   if (!Object.prototype.hasOwnProperty.call(settings_ACU.plotSettings, 'agentWorldbookControlSnapshot')) return false;
   delete (settings_ACU.plotSettings as any).agentWorldbookControlSnapshot;
-  persistTavernSettings_ACU();
+  if (canPersistSettingsNow_ACU()) {
+    persistTavernSettings_ACU();
+  }
   return true;
 }
 
@@ -479,6 +483,7 @@ export function setPlotAgentWorldbookSnapshot_ACU(snapshot: AgentWorldbookContro
  * 持久 state 仍由下一次按当前角色绑定刷新时读取，不能在这里删除或改写世界书条目。
  */
 export function resetPlotAgentWorldbookSessionSnapshot_ACU(): void {
+  resetAgentWorldbookRuntime_ACU();
   setAgentWorldbookSnapshotState_ACU(buildInactiveSnapshot_ACU());
   preTakeoverSnapshotResolutionPromisesBySignature_ACU.clear();
   plotAgentWorldbookSnapshotHydrated_ACU = false;
@@ -789,7 +794,7 @@ async function reconcileExistingTakeoverSnapshotWithSkillMeta_ACU(
   let pruned = 0;
 
   for (const [bookName, snapshotEntries] of Object.entries(existingSnapshot.books || {})) {
-    const normalizedBookName = String(bookName || '').trim();
+    const normalizedBookName = String(bookName || '');
     const entriesToCheck = Array.isArray(snapshotEntries) ? snapshotEntries : [];
     if (!normalizedBookName || entriesToCheck.length === 0) continue;
     const currentEntries = await getLorebookEntries_ACU(normalizedBookName);
@@ -839,7 +844,7 @@ function filterSnapshotBooksByUpdates_ACU(
 ): Record<string, AgentWorldbookControlSnapshotEntry_ACU[]> {
   const allowedByBook = new Map<string, Set<string>>();
   for (const update of updates) {
-    const bookName = String(update?.bookName || '').trim();
+    const bookName = String(update?.bookName || '');
     if (!bookName || !hasValidWorldbookUid_ACU(update?.uid)) continue;
     const allowed = allowedByBook.get(bookName) || new Set<string>();
     allowed.add(String(update.uid));
@@ -858,7 +863,7 @@ function excludeSnapshotEntriesByUpdates_ACU(
 ): Record<string, AgentWorldbookControlSnapshotEntry_ACU[]> {
   const excludedByBook = new Map<string, Set<string>>();
   for (const update of updates) {
-    const bookName = String(update?.bookName || '').trim();
+    const bookName = String(update?.bookName || '');
     if (!bookName || !hasValidWorldbookUid_ACU(update?.uid)) continue;
     const excluded = excludedByBook.get(bookName) || new Set<string>();
     excluded.add(String(update.uid));
@@ -932,21 +937,28 @@ async function disableTakeoverCandidates_ACU(
   return { disabled, failed, report };
 }
 
-async function restoreSnapshotEntries_ACU(snapshot: AgentWorldbookControlSnapshot_ACU): Promise<{ restored: number; skipped: number; failed: number; report: AgentWorldbookEntryPatchReport_ACU }> {
+async function restoreSnapshotEntries_ACU(
+  snapshot: AgentWorldbookControlSnapshot_ACU,
+  options: { assertCurrent?: () => void; required?: boolean } = {},
+): Promise<{ restored: number; skipped: number; failed: number; report: AgentWorldbookEntryPatchReport_ACU }> {
+  const assertCurrent = options.assertCurrent || (() => {});
+  const readEntries = options.required ? getLorebookEntriesRequired_ACU : getLorebookEntries_ACU;
   let restored = 0;
   let skipped = 0;
   let failed = 0;
   const report: AgentWorldbookEntryPatchReport_ACU = { applied: [], failed: [] };
 
   for (const [bookName, snapshotEntries] of Object.entries(snapshot.books || {})) {
-    const normalizedBookName = String(bookName || '').trim();
+    const normalizedBookName = String(bookName || '');
     const entriesToRestore = Array.isArray(snapshotEntries)
       ? snapshotEntries.filter(entry => entry.takeoverStatus !== 'pending') : [];
     if (!normalizedBookName || entriesToRestore.length === 0) continue;
     const patches: any[] = [];
     let currentEntriesRead = false;
     try {
-      const currentEntries = await getLorebookEntries_ACU(normalizedBookName);
+      assertCurrent();
+      const currentEntries = await readEntries(normalizedBookName);
+      assertCurrent();
       currentEntriesRead = true;
       const currentByUid = new Map((currentEntries || []).map(entry => [String(entry?.uid), entry]));
       for (const snapshotEntry of entriesToRestore) {
@@ -996,8 +1008,11 @@ async function restoreSnapshotEntries_ACU(snapshot: AgentWorldbookControlSnapsho
         });
       }
       if (patches.length > 0) {
-        await setLorebookEntries_ACU(normalizedBookName, patches);
-        const patchedEntriesByUid = new Map((await getLorebookEntries_ACU(normalizedBookName) || []).map(entry => [String(entry?.uid), entry]));
+        assertCurrent();
+        await (options.required ? setLorebookEntriesRequired_ACU : setLorebookEntries_ACU)(normalizedBookName, patches);
+        assertCurrent();
+        const patchedEntriesByUid = new Map((await readEntries(normalizedBookName) || []).map(entry => [String(entry?.uid), entry]));
+        assertCurrent();
         for (const patch of patches) {
           const currentEntry = patchedEntriesByUid.get(String(patch.uid));
           const keysMatch = JSON.stringify(currentEntry?.keys || []) === JSON.stringify(patch.keys || []);
@@ -1017,6 +1032,8 @@ async function restoreSnapshotEntries_ACU(snapshot: AgentWorldbookControlSnapsho
         }
       }
     } catch (error) {
+      assertCurrent();
+      if (['aborted', 'scope_changed'].includes(classifyLorebookReadError_ACU(error))) throw error;
       logWarn_ACU(`[Agent世界书] 恢复世界书条目失败：${normalizedBookName}`, error);
       const failedUpdates = currentEntriesRead
         ? patches.map(patch => ({ bookName: normalizedBookName, uid: patch.uid }))
@@ -1029,6 +1046,68 @@ async function restoreSnapshotEntries_ACU(snapshot: AgentWorldbookControlSnapsho
   }
 
   return { restored, skipped, failed, report };
+}
+
+export async function recoverAgentWorldbookAfterFailure_ACU(error: unknown, options: {
+  phase: string;
+  assertCurrent: () => void;
+  reportWarning?: (text: string) => void;
+  expectedRevision?: number;
+}): Promise<void> {
+  const { assertCurrent } = options;
+  const expectedRevision = options.expectedRevision ?? getAgentWorldbookRuntimeRevision_ACU();
+  const supersededError = new Error('AgentWorldbookConfigurationChanged');
+  const assertRecoveryCurrent = () => {
+    assertCurrent();
+    if (expectedRevision !== getAgentWorldbookRuntimeRevision_ACU()) throw supersededError;
+  };
+  assertCurrent();
+  if (['aborted', 'scope_changed'].includes(classifyLorebookReadError_ACU(error))) throw error;
+  logError_ACU('[Agent世界书] 本轮处理失败，恢复原生世界书状态。', {
+    phase: options.phase, error: summarizeLorebookRuntimeError_ACU(error),
+  });
+  let incomplete = false;
+  let superseded = false;
+  try {
+    await runExclusiveAgentWorldbookOperation_ACU(async () => {
+      assertRecoveryCurrent();
+      setAgentWorldbookNativeFallback_ACU(true);
+      const state = await readAgentWorldbookStateFromWorldbooks_ACU();
+      assertRecoveryCurrent();
+      const snapshot = state.snapshot;
+      // 内存和兼容设置不能替代持久接管快照，也不能据此改写条目。
+      if (snapshot.active !== true) return;
+      const bookNames = await resolveAgentWorldbookScopeBookNames_ACU(state.control.worldbookScope);
+      assertRecoveryCurrent();
+      if (snapshot.selectionSignature !== buildWorldbookSelectionSignature_ACU(bookNames)) {
+        incomplete = true;
+        return;
+      }
+      const result = await restoreSnapshotEntries_ACU(snapshot, { assertCurrent: assertRecoveryCurrent, required: true });
+      assertRecoveryCurrent();
+      incomplete = result.skipped > 0 || result.failed > 0
+        || Object.values(snapshot.books).some(entries => entries.some(entry => entry.takeoverStatus === 'pending'));
+      setPlotAgentWorldbookSnapshot_ACU(snapshot);
+    });
+  } catch (recoveryError) {
+    assertCurrent();
+    superseded = recoveryError === supersededError;
+    if (['aborted', 'scope_changed'].includes(classifyLorebookReadError_ACU(recoveryError))) throw recoveryError;
+    incomplete = true;
+    logError_ACU('[Agent世界书] 原生条目恢复未完成，已保留持久快照。', {
+      phase: 'recover_native_state', error: superseded ? { category: 'configuration_changed' } : summarizeLorebookRuntimeError_ACU(recoveryError),
+    });
+  }
+  assertCurrent();
+  try {
+    options.reportWarning?.(superseded
+      ? 'Cấu hình sổ thế giới Agent đã thay đổi, quyết định cũ đã bị bỏ, không ghi đè cấu hình mới; cốt truyện bình thường vẫn tiếp tục.'
+      : incomplete
+      ? 'Agent xử lý sổ thế giới thất bại, một phần trạng thái gốc chưa khôi phục được; đã giữ snapshot, hãy kiểm tra sổ thế giới Agent. Cốt truyện bình thường vẫn tiếp tục.'
+      : 'Agent xử lý sổ thế giới thất bại, đã khôi phục trạng thái gốc theo snapshot lưu trữ; cốt truyện bình thường vẫn tiếp tục.');
+  } catch {
+    // 通知失败不能改变 Agent 与剧情的隔离边界。
+  }
 }
 
 async function collectRecoveredPendingSnapshotUpdates_ACU(
@@ -1055,27 +1134,42 @@ async function collectRecoveredPendingSnapshotUpdates_ACU(
   return recovered;
 }
 
-export function writeFinalGenerationGreenlights_ACU(greenlights: unknown): Promise<boolean> {
-  return runExclusiveAgentWorldbookOperation_ACU(() => writeFinalGenerationGreenlightsExclusive_ACU(greenlights));
+/** 返回本轮完整选择是否已应用；状态已一致也算成功。 */
+export function writeFinalGenerationGreenlights_ACU(greenlights: unknown, options: {
+  assertCurrent?: () => void;
+  expectedRevision?: number;
+} = {}): Promise<boolean> {
+  const expectedRevision = options.expectedRevision ?? getAgentWorldbookRuntimeRevision_ACU();
+  return runExclusiveAgentWorldbookOperation_ACU(() => writeFinalGenerationGreenlightsExclusive_ACU(greenlights, {
+    assertCurrent: options.assertCurrent, expectedRevision,
+  }));
 }
 
-async function writeFinalGenerationGreenlightsExclusive_ACU(greenlights: unknown): Promise<boolean> {
-  let snapshot = getPlotAgentWorldbookSnapshot_ACU();
-  let snapshotUidSetByBook = buildSnapshotUidSetByBook_ACU(snapshot);
-  if (snapshotUidSetByBook.size === 0) {
-    // 内存快照可能因刷新页面/会话切换被清空，回退到持久账本快照重建后再判定。
-    // 刻意不用完整 refresh：其 comment 扫描与 merge 会把账本写入失败场景下的
-    // pending 条目调和成 applied 并污染内存缓存，破坏"账本未确认不消费绿灯"的恢复不变量。
-    const selectionSignature = buildWorldbookSelectionSignature_ACU(await resolveTakeoverBookNames_ACU());
-    snapshot = await readPlotAgentWorldbookStateSnapshotOnly_ACU(selectionSignature);
-    snapshotUidSetByBook = buildSnapshotUidSetByBook_ACU(snapshot);
-    if (snapshotUidSetByBook.size === 0) return false;
-  }
-
+async function writeFinalGenerationGreenlightsExclusive_ACU(greenlights: unknown, options: {
+  assertCurrent?: () => void;
+  expectedRevision: number;
+}): Promise<boolean> {
+  const isCurrent = () => {
+    options.assertCurrent?.();
+    return options.expectedRevision === getAgentWorldbookRuntimeRevision_ACU();
+  };
+  if (!isCurrent()) return false;
+  const state = await readAgentWorldbookStateFromWorldbooks_ACU();
+  if (!isCurrent()) return false;
+  const bookNames = await resolveAgentWorldbookScopeBookNames_ACU(state.control.worldbookScope);
+  if (!isCurrent()) return false;
+  const selectionSignature = buildWorldbookSelectionSignature_ACU(bookNames);
+  const snapshot = state.snapshot;
   const normalizedGreenlights = normalizeAgentWorldbookRefs_ACU(greenlights);
+  if (!Array.isArray(greenlights) || normalizedGreenlights.length !== greenlights.length) return false;
+  if (snapshot.active !== true || snapshot.selectionSignature !== selectionSignature) return false;
+  // pending 代表接管或恢复尚未确认，不能拿它推断本轮开关已完成。
+  if (Object.values(snapshot.books).some(entries => entries.some(entry => entry.takeoverStatus === 'pending'))) return false;
+  const snapshotUidSetByBook = buildSnapshotUidSetByBook_ACU(snapshot);
   const allowedKeySet = buildAllowedFinalGreenlightKeySet_ACU(normalizedGreenlights, snapshotUidSetByBook);
+  if (allowedKeySet.size !== normalizedGreenlights.length) return false;
 
-  const patchResult = await patchSnapshotEntries_ACU(snapshotUidSetByBook, (bookName, entry) => {
+  const buildPatch = (bookName: string, entry: Record<string, any>): Record<string, any> | null => {
     if (!hasValidWorldbookUid_ACU(entry?.uid)) return null;
     const isAllowed = allowedKeySet.has(buildFinalGreenlightKey_ACU(bookName, entry.uid));
     if (isAllowed) {
@@ -1095,9 +1189,43 @@ async function writeFinalGenerationGreenlightsExclusive_ACU(greenlights: unknown
     }
     if (entry.enabled === false) return null;
     return { uid: entry.uid, enabled: false };
-  }, { readContext: undefined });
+  };
 
-  return patchResult.patched > 0;
+  const patchesByBook = new Map<string, Record<string, any>[]>();
+  for (const [bookName, uidSet] of snapshotUidSetByBook) {
+    if (!isCurrent()) return false;
+    const selected = normalizedGreenlights.filter(ref => ref.bookName === bookName);
+    let entries: any[];
+    try {
+      entries = await getLorebookEntriesRequired_ACU(bookName);
+    } catch (error) {
+      if (!isCurrent()) return false;
+      if (classifyLorebookReadError_ACU(error) === 'lorebook_not_found' && selected.length === 0) continue;
+      throw error;
+    }
+    if (!isCurrent()) return false;
+    const controlledEntries = entries.filter(entry => uidSet.has(String(entry?.uid)));
+    const liveUids = new Set(controlledEntries.map(entry => String(entry.uid)));
+    if (selected.some(ref => !liveUids.has(String(ref.uid)))) return false;
+    if (controlledEntries.some(entry => {
+      const snapshotEntry = getSnapshotEntryForBookAndUid_ACU(snapshot, bookName, entry.uid);
+      return !snapshotEntry?.commentHash
+        || hasUnsupportedTakeoverMetaBlock_ACU(entry.comment)
+        || !doesTakeoverSnapshotCommentHashMatch_ACU(snapshotEntry.commentHash, String(entry.comment || ''));
+    })) return false;
+    const patches = controlledEntries.map(entry => buildPatch(bookName, entry)).filter(Boolean) as Record<string, any>[];
+    if (patches.length > 0) patchesByBook.set(bookName, patches);
+  }
+  for (const [bookName, patches] of patchesByBook) {
+    if (!isCurrent()) return false;
+    await setLorebookEntriesRequired_ACU(bookName, patches);
+    if (!isCurrent()) return false;
+    const confirmed = new Map((await getLorebookEntriesRequired_ACU(bookName)).map(entry => [String(entry?.uid), entry]));
+    if (!isCurrent()) return false;
+    if (patches.some(patch => Object.entries(patch).some(([key, value]) =>
+      key !== 'uid' && JSON.stringify(confirmed.get(String(patch.uid))?.[key]) !== JSON.stringify(value)))) return false;
+  }
+  return isCurrent();
 }
 
 export async function readFinalGenerationGreenlights_ACU(): Promise<AgentWorldbookFinalGreenlightRef_ACU[]> {

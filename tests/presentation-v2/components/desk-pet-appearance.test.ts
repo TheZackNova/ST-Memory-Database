@@ -17,6 +17,7 @@ vi.mock('../../../src/presentation-v2/composables/useTaskActivity', () => ({
 }));
 
 import DeskPet from '../../../src/presentation-v2/components/DeskPet.vue';
+import DeskPetActionMenu from '../../../src/presentation-v2/components/DeskPetActionMenu.vue';
 import NoticeBubble from '../../../src/presentation-v2/components/NoticeBubble.vue';
 import { useNoticeCarousel, type NoticeSlide } from '../../../src/presentation-v2/composables/useNoticeCarousel';
 import {
@@ -49,8 +50,8 @@ function petAppearance(edit: (appearance: DeskPetAppearance_ACU) => void = () =>
   return appearance;
 }
 
-function mountPet(appearance: DeskPetAppearance_ACU) {
-  const el = mountComponent(DeskPet, { busy: false, settingsVersion: 0, appearance });
+function mountPet(appearance: DeskPetAppearance_ACU, onMenuRequest: (source: 'pointer' | 'keyboard') => void = vi.fn()) {
+  const el = mountComponent(DeskPet, { busy: false, settingsVersion: 0, appearance, onMenuRequest });
   return {
     root: el.querySelector<HTMLElement>('.acu-desk-pet')!,
     img: () => el.querySelector<HTMLImageElement>('.acu-desk-pet__img'),
@@ -58,9 +59,9 @@ function mountPet(appearance: DeskPetAppearance_ACU) {
   };
 }
 
-function pointer(target: HTMLElement, type: string): void {
+function pointer(target: HTMLElement, type: string, x = 20, y = 20): void {
   const event = new Event(type, { bubbles: true, cancelable: true });
-  Object.assign(event, { pointerId: 1, pointerType: 'touch', button: 0, clientX: 20, clientY: 20 });
+  Object.assign(event, { pointerId: 1, pointerType: 'touch', button: 0, clientX: x, clientY: y });
   target.dispatchEvent(event);
 }
 
@@ -162,6 +163,78 @@ describe('DeskPet 外观', () => {
     expect(awake.img()!.className).toMatch(/pose-idle/);
   });
 
+  it('自定义替换图片后，单击请求菜单且保留害羞反应', async () => {
+    const requests: Array<'pointer' | 'keyboard'> = [];
+    const pet = mountPet(petAppearance(appearance => {
+      appearance.images.idle = 'https://img.test/custom-idle.png';
+      appearance.motion.reactionMs.shy = 300;
+    }), source => requests.push(source));
+
+    expect(pet.root.title).toContain('bấm một lần để hiện menu hành động');
+    expect(pet.img()!.getAttribute('src')).toBe('https://img.test/custom-idle.png');
+
+    pointer(pet.root, 'pointerdown');
+    pointer(pet.root, 'pointerup');
+    await nextTick();
+    expect(requests).toEqual(['pointer']);
+    expect(pet.img()!.className).toMatch(/pose-shy/);
+    expect(pet.img()!.getAttribute('src')).toMatch(/shy/);
+  });
+
+  it('键盘 Enter 与 Space 请求键盘菜单；三连点怕痒、六连点生气不被菜单截断', async () => {
+    const requests: Array<'pointer' | 'keyboard'> = [];
+    const pet = mountPet(petAppearance(appearance => {
+      appearance.motion.reactionMs.shy = 0;
+      appearance.motion.reactionMs.tickle = 0;
+      appearance.motion.reactionMs.angry = 0;
+    }), source => requests.push(source));
+
+    pet.root.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    pet.root.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    await nextTick();
+    expect(requests).toEqual(['keyboard', 'keyboard']);
+
+    const tap = () => {
+      pointer(pet.root, 'pointerdown');
+      pointer(pet.root, 'pointerup');
+    };
+    tap();
+    tap();
+    tap();
+    await nextTick();
+    expect(pet.img()!.className).toMatch(/pose-tickle/);
+
+    tap();
+    tap();
+    tap();
+    await nextTick();
+    expect(pet.img()!.className).toMatch(/pose-angry/);
+  });
+
+  it('超过窗口、拖动、长按或指针取消不会请求菜单', async () => {
+    const requests: Array<'pointer' | 'keyboard'> = [];
+    const pet = mountPet(petAppearance(), () => requests.push('pointer'));
+
+    pointer(pet.root, 'pointerdown');
+    pointer(pet.root, 'pointermove', 50);
+    pointer(pet.root, 'pointerup');
+    await nextTick();
+    expect(requests).toHaveLength(0);
+
+    pointer(pet.root, 'pointerdown');
+    await advance(550);
+    pointer(pet.root, 'pointerup');
+    await nextTick();
+    expect(requests).toHaveLength(0);
+
+    pointer(pet.root, 'pointerdown');
+    pointer(pet.root, 'pointercancel');
+    pointer(pet.root, 'pointerdown');
+    pointer(pet.root, 'pointerup');
+    await nextTick();
+    expect(requests).toHaveLength(1);
+  });
+
   it('待机小动作按权重抽取、按设置的间隔触发', async () => {
     const pet = mountPet(petAppearance(appearance => {
       appearance.motion.idleActionWeights.eat = 5;
@@ -175,12 +248,190 @@ describe('DeskPet 外观', () => {
   });
 });
 
+describe('DeskPetActionMenu 动作菜单', () => {
+  function mountMenu(props: Record<string, unknown> = {}) {
+    const closeEvents: boolean[] = [];
+    const openEvents: string[] = [];
+    const el = mountComponent(DeskPetActionMenu, {
+      anchor: { x: 500, y: 300, width: 88, height: 88 },
+      viewportWidth: 1024,
+      viewportHeight: 768,
+      autoFocus: false,
+      onClose: (restoreFocus: boolean) => closeEvents.push(restoreFocus),
+      onOpenDashboard: () => openEvents.push('dashboard'),
+      ...props,
+    });
+    return {
+      menu: el.querySelector<HTMLElement>('.acu-desk-pet-menu')!,
+      closeEvents,
+      openEvents,
+    };
+  }
+
+  it('点击打开仪表盘发出动作并请求收起，键盘打开时聚焦动作按钮', async () => {
+    const actionMenu = mountMenu({ autoFocus: true });
+    await nextTick();
+    expect(actionMenu.menu.getAttribute('role')).toBe('menu');
+    expect(document.activeElement).toBe(actionMenu.menu.querySelector('.acu-desk-pet-menu__action'));
+
+    actionMenu.menu.querySelector<HTMLButtonElement>('.acu-desk-pet-menu__action')!.click();
+    await nextTick();
+    expect(actionMenu.openEvents).toEqual(['dashboard']);
+    expect(actionMenu.closeEvents).toEqual([false]);
+  });
+
+  it('关闭按钮、Escape 与外部点击都请求收起', async () => {
+    const closeButton = mountMenu();
+    closeButton.menu.querySelector<HTMLButtonElement>('.acu-desk-pet-menu__close')!.click();
+    await nextTick();
+    expect(closeButton.closeEvents).toEqual([true]);
+
+    const escaped = mountMenu();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await nextTick();
+    expect(escaped.closeEvents).toEqual([true]);
+
+    const outside = mountMenu();
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    await nextTick();
+    expect(outside.closeEvents).toEqual([false]);
+  });
+
+  it('方向键循环菜单项，Home/End 定位首尾，Escape 阻止向外传播', async () => {
+    const { menu, closeEvents } = mountMenu({ autoFocus: true });
+    await nextTick();
+    const actions = [...menu.querySelectorAll<HTMLButtonElement>('.acu-desk-pet-menu__action')];
+    const action = actions[0];
+    const second = actions[1];
+    const close = menu.querySelector<HTMLButtonElement>('.acu-desk-pet-menu__close')!;
+    const key = (value: string) => {
+      const event = new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true });
+      document.activeElement!.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    };
+    key('ArrowDown');
+    expect(document.activeElement).toBe(second);
+    key('ArrowUp');
+    expect(document.activeElement).toBe(action);
+    key('ArrowUp');
+    expect(document.activeElement).toBe(close);
+    key('Home');
+    expect(document.activeElement).toBe(action);
+    key('End');
+    expect(document.activeElement).toBe(close);
+    const bubbled = vi.fn();
+    document.body.addEventListener('keydown', bubbled);
+    try {
+      key('Escape');
+      expect(closeEvents).toEqual([true]);
+      expect(bubbled).not.toHaveBeenCalled();
+    } finally {
+      document.body.removeEventListener('keydown', bubbled);
+    }
+  });
+
+  it('右侧放不下时依序换位，视口边缘最终夹进屏幕', () => {
+    const leftEdge = mountMenu({ anchor: { x: 8, y: 300, width: 20, height: 20 }, viewportWidth: 1024, viewportHeight: 768 });
+    expect(leftEdge.menu.style.transform).toBe('translate3d(38px, 190px, 0)');
+
+    const rightEdge = mountMenu({ anchor: { x: 1000, y: -40, width: 20, height: 20 }, viewportWidth: 1024, viewportHeight: 768 });
+    expect(rightEdge.menu.style.transform).toBe('translate3d(754px, 8px, 0)');
+
+    const narrow = mountMenu({ anchor: { x: 40, y: 100, width: 20, height: 20 }, viewportWidth: 100, viewportHeight: 300 });
+    expect(narrow.menu.style.width).toBe('84px');
+    expect(narrow.menu.style.transform).toBe('translate3d(8px, 52px, 0)');
+  });
+
+  it('菜单分成跳转与功能两块，按钮各自发出动作', async () => {
+    const events: string[] = [];
+    const actionMenu = mountMenu({
+      onOpenLogs: () => events.push('logs'),
+      onOpenVisualizer: () => events.push('visualizer'),
+      onCatchUp: () => events.push('catch-up'),
+      onDetect: () => events.push('detect'),
+    });
+    await nextTick();
+
+    const titles = [...actionMenu.menu.querySelectorAll('.acu-desk-pet-menu__section-title')].map(el => el.textContent);
+    expect(titles).toEqual(['Chuyển tới', 'Chức năng']);
+
+    const buttons = [...actionMenu.menu.querySelectorAll<HTMLButtonElement>('.acu-desk-pet-menu__action')];
+    const labels = buttons.map(button => button.querySelector('.acu-desk-pet-menu__label')?.textContent);
+    expect(labels).toEqual(['Mở Tổng quan', 'Mở nhật ký', 'Mở trình chỉnh sửa bảng', 'Bắt kịp một chạm', 'Kiểm tra cấu hình hiện tại']);
+
+    buttons[1].click();
+    buttons[2].click();
+    buttons[3].click();
+    await nextTick();
+    expect(events).toEqual(['logs', 'visualizer', 'catch-up']);
+  });
+
+  it('检测当前配置展开内联结果面板并保持可收起', async () => {
+    const detects = vi.fn();
+    const actionMenu = mountMenu({
+      configRows: [
+        { label: 'Mẫu bảng', value: 'Preset mặc định (toàn cục)' },
+        { label: 'API điền bảng', value: 'API chính của SillyTavern' },
+      ],
+      onDetect: detects,
+    });
+    await nextTick();
+    const toggle = [...actionMenu.menu.querySelectorAll<HTMLButtonElement>('.acu-desk-pet-menu__action')][4];
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(actionMenu.menu.querySelector('.acu-desk-pet-menu__detect')).toBeNull();
+
+    toggle.click();
+    await nextTick();
+    expect(detects).toHaveBeenCalledTimes(1);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const rows = [...actionMenu.menu.querySelectorAll('.acu-desk-pet-menu__detect-row')];
+    expect(rows.map(row => row.querySelector('.acu-desk-pet-menu__detect-label')?.textContent)).toEqual(['Mẫu bảng', 'API điền bảng']);
+    expect(rows.map(row => row.querySelector('.acu-desk-pet-menu__detect-value')?.textContent)).toEqual(['Preset mặc định (toàn cục)', 'API chính của SillyTavern']);
+
+    toggle.click();
+    await nextTick();
+    expect(actionMenu.menu.querySelector('.acu-desk-pet-menu__detect')).toBeNull();
+  });
+
+  it('追平执行中禁用追平按钮，确认卡替换动作列表', async () => {
+    const busyMenu = mountMenu({ busy: true });
+    await nextTick();
+    const busyActions = [...busyMenu.menu.querySelectorAll<HTMLButtonElement>('.acu-desk-pet-menu__action')];
+    expect(busyActions[3].disabled).toBe(true);
+    expect(busyActions[3].querySelector('.acu-desk-pet-menu__label')?.textContent).toBe('Đang bắt kịp…');
+
+    const confirmed = vi.fn();
+    const cancelled = vi.fn();
+    const confirmMenu = mountMenu({
+      confirm: { title: '一键追平全表', message: '目标：3 张表' },
+      onConfirmCatchUp: confirmed,
+      onCancelCatchUp: cancelled,
+    });
+    await nextTick();
+    expect(confirmMenu.menu.querySelector('.acu-desk-pet-menu__confirm')).not.toBeNull();
+    expect(confirmMenu.menu.querySelectorAll('.acu-desk-pet-menu__section')).toHaveLength(0);
+    expect(confirmMenu.menu.querySelector('.acu-desk-pet-menu__confirm-text')?.textContent).toBe('目标：3 张表');
+
+    const buttons = [...confirmMenu.menu.querySelectorAll<HTMLButtonElement>('.acu-desk-pet-menu__confirm-actions button')];
+    buttons[0].focus();
+    buttons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    expect(document.activeElement).toBe(buttons[1]);
+    buttons[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    expect(document.activeElement).toBe(buttons[0]);
+    buttons.find(button => button.textContent?.trim() === 'Hủy')!.click();
+    buttons.find(button => button.textContent?.trim() === 'Bắt đầu bắt kịp')!.click();
+    await nextTick();
+    expect(cancelled).toHaveBeenCalledTimes(1);
+    expect(confirmed).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('NoticeBubble 外观', () => {
   const noticeSlide: NoticeSlide = {
     type: 'notice',
     key: 'n1',
     notice: { id: 'n1', kind: 'info', title: '标题', text: '内容', createdAt: 0, actions: [] },
-    word: '忙活',
+    word: 'tất bật',
   };
 
   function mountBubble(props: Record<string, unknown> = {}): HTMLElement {
@@ -306,7 +557,7 @@ describe('useNoticeCarousel 外观节奏', () => {
 
   it('不插播时消息连续播放；空闲间隔改了以后立即按新值计时', async () => {
     const pet = ref(defaultDeskPetAppearance_ACU());
-    pet.value.jokes = { mode: 'replace', heading: '你知道吗？', items: ['空闲笑话'] };
+    pet.value.jokes = { mode: 'replace', heading: 'Bạn có biết?', items: ['空闲笑话'] };
     const bubble = ref(defaultNoticeBubbleAppearance_ACU());
     bubble.value.carousel = { slideMs: 1000, slidesPerJoke: 0, idleJokeMs: 0 };
     const { carousel, stop } = startCarousel(pet, bubble);

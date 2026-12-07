@@ -1,4 +1,6 @@
 import { USER_PREFILL_CONTENT_ACU } from '../../shared/user-prefill.js';
+import { createSseEventParser_ACU } from '../../shared/sse-event-parser';
+import { throwIfAborted_ACU } from '../../shared/abort-signal';
 /**
  * 续写与推演共用的原生函数调用。
  * 请求走 /api/backends/chat-completions/generate 时，工具定义放在 body.tools，
@@ -501,7 +503,7 @@ export async function readFetchChatTurn_ACU(response: { headers?: { get(name: st
   const contentType = response.headers?.get('content-type') ?? '';
   if ((!streaming || requireComplete && contentType.includes('application/json')) && !contentType.includes('text/event-stream')) {
     const json = await response.json();
-    if (signal?.aborted) throw new Error('Request aborted');
+    throwIfAborted_ACU(signal);
     if (requireComplete) {
       if (!isCompleteChatResponse_ACU(json)) throw new Error('Phản hồi nội dung chính thiếu trạng thái kết thúc đầy đủ, nội dung chính chưa được xác nhận.');
       const record = json as Record<string, any>;
@@ -515,7 +517,6 @@ export async function readFetchChatTurn_ACU(response: { headers?: { get(name: st
   const reader = response.body!.getReader();
   const decoder = new TextDecoder();
   const state = accumulator_ACU();
-  let buffer = '';
   let completed = false;
   let lastPreview = '';
   const preview = (): void => {
@@ -524,44 +525,53 @@ export async function readFetchChatTurn_ACU(response: { headers?: { get(name: st
     try { onTextPreview(state.content); }
     catch { /* 展示回调不改变响应解析及完整终态校验。 */ }
   };
-  const consume = (line: string): void => {
-    if (!line.startsWith('data:')) return;
-    const data = line.slice(5).trim();
-    if (!data) return;
-    if (data === '[DONE]') { completed = true; return; }
-    let json: unknown;
-    try { json = JSON.parse(data); }
-    catch {
-      if (requireComplete) throw new Error('Luồng nội dung chính chứa JSON không hợp lệ, nội dung chính chưa được xác nhận.');
-      return;
-    }
+  const absorb = (json: unknown): void => {
     if (requireComplete && isCompleteChatResponse_ACU(json)) completed = true;
     absorbChatCompletionEvent_ACU(state, json);
   };
+  const consumePayload = (payload: string): boolean => {
+    const data = payload.trim();
+    if (!data) return true;
+    if (data === '[DONE]') { completed = true; return true; }
+    let json: unknown;
+    try { json = JSON.parse(data); }
+    catch { return false; }
+    absorb(json);
+    return true;
+  };
+  const parser = createSseEventParser_ACU(({ data, dataLines }) => {
+    if (consumePayload(data)) return;
+    // 兼容未用空行分隔、逐行各自是完整 JSON 的非标准流。
+    const lines = dataLines.map(line => line.trim()).filter(Boolean);
+    const parsed: unknown[] = [];
+    let done = false;
+    if (lines.length > 1) {
+      for (const line of lines) {
+        if (line === '[DONE]') { done = true; continue; }
+        try { parsed.push(JSON.parse(line)); }
+        catch { parsed.length = 0; done = false; break; }
+      }
+    }
+    if (!parsed.length && !done) {
+      if (requireComplete) throw new Error('Luồng nội dung chính chứa JSON không hợp lệ, nội dung chính chưa được xác nhận.');
+      return;
+    }
+    for (const json of parsed) absorb(json);
+    if (done) completed = true;
+  });
   try {
     while (true) {
-      if (signal?.aborted) throw new Error('Request aborted');
+      throwIfAborted_ACU(signal);
       const { done, value } = await reader.read();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-      for (const line of lines) {
-        if (requireComplete) consume(line);
-        else {
-          if (!line.startsWith('data: ')) continue;
-          const data = line.slice(6);
-          if (data === '[DONE]') continue;
-          try { absorbChatCompletionEvent_ACU(state, JSON.parse(data)); } catch { /* 保留普通调用的容错语义。 */ }
-        }
-      }
+      parser.push(decoder.decode(value, { stream: true }));
       preview();
     }
+    parser.push(decoder.decode());
+    parser.end();
+    preview();
     if (requireComplete) {
-      buffer += decoder.decode();
-      if (buffer.trim()) consume(buffer);
-      preview();
-      if (signal?.aborted) throw new Error('Request aborted');
+      throwIfAborted_ACU(signal);
       if (!completed) throw new Error('Luồng nội dung chính kết thúc trước trạng thái kết thúc đầy đủ, nội dung chính chưa được xác nhận.');
     }
   } finally {
@@ -570,16 +580,34 @@ export async function readFetchChatTurn_ACU(response: { headers?: { get(name: st
   return { turn: finishChatTurn_ACU(state), usage: state.usage };
 }
 
+function describeCompleteResponseUpstreamError_ACU(record: Record<string, any>): string {
+  const raw = record.error;
+  if (typeof raw === 'string' && raw.trim()) return raw.trim().slice(0, 300);
+  if (raw && typeof raw === 'object') {
+    const meta: string[] = [];
+    const type = raw.type ?? raw.status;
+    if (typeof type === 'string' || typeof type === 'number') meta.push(`type=${type}`);
+    if (typeof raw.code === 'string' || typeof raw.code === 'number') meta.push(`code=${raw.code}`);
+    const msg = typeof raw.message === 'string' ? raw.message.trim() : '';
+    const combined = `${meta.length ? `[${meta.join(', ')}] ` : ''}${msg}`.trim();
+    if (combined) return combined.slice(0, 300);
+  }
+  return '';
+}
+
 /** 仅用于零层完整正文确认；未知终态不推测为成功。 */
 function isCompleteChatResponse_ACU(json: unknown): boolean {
   if (!json || typeof json !== 'object' || Array.isArray(json)) return false;
   const record = json as Record<string, any>;
-  if (record.error || record.type === 'error') throw new Error('Phản hồi nội dung chính chứa lỗi từ upstream, nội dung chính chưa được xác nhận.');
+  if (record.error || record.type === 'error') {
+    const detail = describeCompleteResponseUpstreamError_ACU(record);
+    throw new Error(`Phản hồi nội dung chính chứa lỗi từ upstream${detail ? ` (${detail})` : ''}, nội dung chính chưa được xác nhận.`);
+  }
   const choice = Array.isArray(record.choices) ? record.choices[0] : undefined;
   const candidate = Array.isArray(record.candidates) ? record.candidates[0] : undefined;
   const reason = choice?.finish_reason ?? record.stop_reason ?? record.delta?.stop_reason ?? candidate?.finishReason;
   if (reason !== undefined && reason !== null && !['stop', 'end_turn', 'stop_sequence', 'STOP'].includes(reason)) {
-    throw new Error('Phản hồi nội dung chính chưa hoàn tất bình thường, nội dung chính chưa được xác nhận.');
+    throw new Error(`Phản hồi nội dung chính chưa hoàn tất bình thường (finish_reason=${String(reason)}), nội dung chính chưa được xác nhận.`);
   }
   if (choice?.message?.tool_calls?.length || choice?.delta?.tool_calls?.length
     || record.content_block?.type === 'tool_use' || record.content?.some?.((part: any) => part?.type === 'tool_use')

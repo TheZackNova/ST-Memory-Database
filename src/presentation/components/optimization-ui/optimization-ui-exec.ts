@@ -35,53 +35,53 @@ import { showOptimizationDiffDialogForLoop_ACU, showOptimizationDiff_ACU } from 
   export async function reoptimizeMessage_ACU(messageIndex: number) {
     const config = settings_ACU.contentOptimizationSettings || {};
     _set_contentOptimizationAbortRequested_ACU(false);
-    
+
     // 检查是否启用
     if (!config.enabled) {
       showToastr_ACU('warning', 'Chức năng tối ưu nội dung chưa được bật');
       return false;
     }
-    
+
     const chat = getChatArray_ACU();
     if (!chat || !chat[messageIndex]) {
       showToastr_ACU('error', 'Tin nhắn không tồn tại');
       return false;
     }
-    
+
     const message = chat[messageIndex];
-    
+
     // 跳过用户消息
     if (message.is_user) {
       showToastr_ACU('warning', 'Không thể tối ưu tin nhắn của người dùng');
       return false;
     }
-    
+
     // 获取原始内容
     const originalContent = getOriginalContent_ACU(messageIndex) || message.mes;
-    
+
     if (!originalContent) {
       showToastr_ACU('error', 'Không thể lấy nội dung tin nhắn');
       return false;
     }
-    
+
     logDebug_ACU(`[重新优化] 开始重新优化消息 ${messageIndex}，内容长度: ${originalContent.length}`);
-    
+
     if (config.seamlessMode) {
       showOptimizationOverlay_ACU('Đang tối ưu lại nội dung...');
     } else {
       showOptimizationProgressToast_ACU('Đang tối ưu nội dung (tối ưu lại)...');
     }
-    
+
     try {
       ensureOptimizationNotCancelled_ACU();
       const result = await performContentOptimization_ACU(originalContent, {
         currentLoop: 1,
         userMessage: ''
       });
-      
+
       hideOptimizationOverlay_ACU();
       hideOptimizationProgressToast_ACU();
-      
+
       if (contentOptimizationAbortRequested_ACU) {
         return false;
       }
@@ -90,15 +90,15 @@ import { showOptimizationDiffDialogForLoop_ACU, showOptimizationDiff_ACU } from 
         showToastr_ACU('error', `Tối ưu lại thất bại: ${result.error || 'Lỗi không xác định'}`);
         return false;
       }
-      
+
       if (!result.optimizations || result.optimizations.length === 0) {
         showToastr_ACU('info', 'Nguyên văn đã đủ tốt, không cần tối ưu');
         return true;
       }
-      
+
       showReoptimizationDialog_ACU(messageIndex, result, originalContent);
       return true;
-      
+
     } catch (error) {
       hideOptimizationOverlay_ACU();
       hideOptimizationProgressToast_ACU();
@@ -115,7 +115,7 @@ import { showOptimizationDiffDialogForLoop_ACU, showOptimizationDiff_ACU } from 
       _set_contentOptimizationAbortRequested_ACU(false);
     }
   }
-  
+
   /**
    * 显示重新优化对话框
    * @param {number} messageIndex - 消息索引
@@ -210,41 +210,41 @@ import { showOptimizationDiffDialogForLoop_ACU, showOptimizationDiff_ACU } from 
         z-index: 99999;
       "></div>
     `;
-    
+
     jQuery_API_ACU('body').append(dialogHtml);
-    
+
     // 绑定取消事件
     jQuery_API_ACU('#acu-opt-cancel, #acu-opt-backdrop').on('click', function() {
       jQuery_API_ACU('.acu-optimization-dialog, #acu-opt-backdrop').remove();
     });
-    
+
     // 绑定再次优化事件
     jQuery_API_ACU('#acu-opt-reoptimize').on('click', async function() {
       jQuery_API_ACU(this).prop('disabled', true).text('Đang tối ưu...');
-      
+
       // 关闭当前对话框
       jQuery_API_ACU('.acu-optimization-dialog, #acu-opt-backdrop').remove();
-      
+
       // 重新优化（使用原始内容）
       await reoptimizeMessage_ACU(messageIndex);
     });
-    
+
     // 绑定应用事件
     jQuery_API_ACU('#acu-opt-apply').on('click', async function() {
       jQuery_API_ACU(this).prop('disabled', true).text('Đang áp dụng...');
-      
+
       const success = await replaceChatMessage_ACU(messageIndex, result.optimizedContent, { originalContent: getOriginalContent_ACU(messageIndex) || originalContent });
-      
+
       if (success) {
         jQuery_API_ACU('.acu-optimization-dialog, #acu-opt-backdrop').remove();
         showToastr_ACU('success', 'Đã áp dụng tối ưu');
       } else {
         jQuery_API_ACU(this).prop('disabled', false).text('Áp dụng tối ưu');
-        showToastr_ACU('error', 'Áp dụng thất bại');
+        showToastr_ACU('error', 'Áp dụng tối ưu thất bại: không ghi được kết quả vào tin nhắn trò chuyện hiện tại, hãy kiểm tra trạng thái trò chuyện rồi thử lại.');
       }
     });
   }
-  
+
   /**
    * 执行正文优化流程（在GENERATION_ENDED后调用）
    * @param {number} messageIndex - AI消息索引
@@ -253,31 +253,31 @@ import { showOptimizationDiffDialogForLoop_ACU, showOptimizationDiff_ACU } from 
   export async function executeContentOptimization_ACU(messageIndex: number) {
     const config = settings_ACU.contentOptimizationSettings || {};
     _set_contentOptimizationAbortRequested_ACU(false);
-    
+
     // 检查是否启用
     if (!config.enabled) {
       return false;
     }
-    
+
     const chat = getChatArray_ACU();
     if (!chat || !chat[messageIndex]) {
       return false;
     }
-    
+
     const message = chat[messageIndex];
-    
+
     // 跳过用户消息
     if (message.is_user) {
       return false;
     }
-    
+
     let content = message.mes || '';
     setLastOptimizationBase_ACU({
       messageIndex,
       messageId: message.message_id,
       baseContent: content
     });
-    
+
     // [新增] 获取用户消息（用于$8占位符）
     let userMessage = '';
     for (let i = messageIndex - 1; i >= 0; i--) {
@@ -286,70 +286,73 @@ import { showOptimizationDiffDialogForLoop_ACU, showOptimizationDiff_ACU } from 
         break;
       }
     }
-    
+
     const extractTags = (config.extractTags || '').trim();
     const extractRules = config.extractRules || [];
     const excludeTags = (config.excludeTags || '').trim();
     const excludeRules = config.excludeRules || [];
-    
+
     let processedContent = applyContextTagFilters_ACU(content, {
       extractTags,
       extractRules,
       excludeTags,
       excludeRules
     });
-    
+
     const minLength = config.minLength || 100;
     if (processedContent.length < minLength) {
       logDebug_ACU(`[正文优化] 处理后正文长度 ${processedContent.length} 小于最小阈值 ${minLength}，跳过优化`);
       return false;
     }
-    
+
     const loopCount = config.loopCount || 1;
     logDebug_ACU(`[正文优化] 开始优化消息 ${messageIndex}，原始长度 ${content.length}，处理后长度 ${processedContent.length}，循环次数: ${loopCount}`);
-    
+
     if (config.seamlessMode) {
       showOptimizationOverlay_ACU(loopCount > 1 ? `Đang tối ưu nội dung (1/${loopCount})...` : 'Đang tối ưu nội dung...');
     } else {
       showOptimizationProgressToast_ACU(loopCount > 1 ? `Đang tối ưu nội dung (1/${loopCount})...` : 'Đang tối ưu nội dung...');
     }
-    
+
     try {
       ensureOptimizationNotCancelled_ACU();
       if (config.autoApply || config.seamlessMode) {
         let currentContent = content;
         let totalOptimizations: any[] = [];
         let finalOptimizedContent = content;
-        
+
         for (let loop = 1; loop <= loopCount; loop++) {
           ensureOptimizationNotCancelled_ACU();
           logDebug_ACU(`[正文优化] 执行第 ${loop}/${loopCount} 轮优化`);
-          
+
           if (config.seamlessMode && loopCount > 1) {
             showOptimizationOverlay_ACU(`Đang tối ưu nội dung (${loop}/${loopCount})...`);
           } else if (!config.seamlessMode) {
             showOptimizationProgressToast_ACU(`Đang tối ưu nội dung (${loop}/${loopCount})...`);
           }
-          
+
           const result = await performContentOptimization_ACU(currentContent, {
             currentLoop: loop,
             userMessage: userMessage
           });
           ensureOptimizationNotCancelled_ACU();
-          
+
           if (!result.success) {
-            logDebug_ACU(`[正文优化] 第 ${loop} 轮优化失败:`, result.error);
+            const errorDetail = result.error || 'Lỗi không xác định';
+            logError_ACU(`[正文优化] 第 ${loop} 轮优化失败:`, errorDetail);
             if (loop === 1) {
               if (config.seamlessMode) {
                 hideOptimizationOverlay_ACU();
               } else {
                 hideOptimizationProgressToast_ACU();
               }
+              showToastr_ACU('error', `Tối ưu nội dung chính thất bại: ${errorDetail}`);
               return false;
             }
+            showToastr_ACU('warning', `Tối ưu nội dung chính lượt ${loop} thất bại (${errorDetail}), sẽ chỉ áp dụng kết quả của ${loop - 1} lượt trước.`);
             break;
           }
-          
+
           if (!result.optimizations || result.optimizations.length === 0) {
             logDebug_ACU(`[正文优化] 第 ${loop} 轮无需优化，原文已足够好`);
             if (loop === 1) {
@@ -362,14 +365,14 @@ import { showOptimizationDiffDialogForLoop_ACU, showOptimizationDiff_ACU } from 
             }
             break;
           }
-          
+
           totalOptimizations = totalOptimizations.concat(result.optimizations);
           finalOptimizedContent = result.optimizedContent;
           currentContent = result.optimizedContent;
-          
+
           logDebug_ACU(`[正文优化] 第 ${loop} 轮完成，本轮 ${result.optimizations.length} 个优化项，累计 ${totalOptimizations.length} 个`);
         }
-        
+
         if (totalOptimizations.length === 0) {
           logDebug_ACU('[正文优化] 所有轮次均无需优化');
           if (config.seamlessMode) {
@@ -379,15 +382,20 @@ import { showOptimizationDiffDialogForLoop_ACU, showOptimizationDiff_ACU } from 
           }
           return true;
         }
-        
-        await replaceChatMessage_ACU(messageIndex, finalOptimizedContent);
-        
+
+        const replaced = await replaceChatMessage_ACU(messageIndex, finalOptimizedContent);
+
         if (config.seamlessMode) {
           hideOptimizationOverlay_ACU();
         } else {
           hideOptimizationProgressToast_ACU();
         }
-        
+
+        if (!replaced) {
+          showToastr_ACU('error', 'Đã tạo bản tối ưu nội dung chính, nhưng ghi vào tin nhắn trò chuyện thất bại, hãy kiểm tra trạng thái trò chuyện rồi thử lại.');
+          return false;
+        }
+
         if (config.showDiff && !config.seamlessMode) {
           showOptimizationDiff_ACU(messageIndex, {
             optimizations: totalOptimizations,
@@ -397,14 +405,14 @@ import { showOptimizationDiffDialogForLoop_ACU, showOptimizationDiff_ACU } from 
         } else {
           showToastr_ACU('success', `Tối ưu nội dung hoàn tất, tổng ${loopCount} vòng tối ưu, cộng dồn ${totalOptimizations.length} chỗ cải thiện`);
         }
-        
+
         return true;
       } else {
         hideOptimizationProgressToast_ACU();
         return await executeContentOptimizationWithConfirm_ACU(messageIndex, content, userMessage, loopCount);
       }
-      
-    } catch (error) {
+
+    } catch (error: any) {
       if (contentOptimizationAbortRequested_ACU || error?.message === '用户终止正文优化') {
         logDebug_ACU('[正文优化] 用户已取消正文优化');
         return false;
@@ -415,6 +423,7 @@ import { showOptimizationDiffDialogForLoop_ACU, showOptimizationDiff_ACU } from 
       } else {
         hideOptimizationProgressToast_ACU();
       }
+      showToastr_ACU('error', `Chạy tối ưu nội dung chính thất bại: ${error?.message || 'Lỗi không xác định'}`);
       return false;
     } finally {
       hideOptimizationOverlay_ACU();
@@ -422,7 +431,7 @@ import { showOptimizationDiffDialogForLoop_ACU, showOptimizationDiff_ACU } from 
       _set_contentOptimizationAbortRequested_ACU(false);
     }
   }
-  
+
   /**
    * 执行正文优化（手动确认模式，逐轮确认）
    * @param {number} messageIndex - 消息索引
@@ -437,15 +446,15 @@ import { showOptimizationDiffDialogForLoop_ACU, showOptimizationDiff_ACU } from 
   async function executeContentOptimizationWithConfirm_ACU(messageIndex: number, content: string, userMessage: string, totalLoops: number, currentLoop = 1, currentContent: string | null = null, totalOptimizations: any[] = []) {
     // 使用传入的当前内容，或者原始内容
     let workingContent = currentContent !== null ? currentContent : content;
-    
+
     logDebug_ACU(`[正文优化-手动确认] 执行第 ${currentLoop}/${totalLoops} 轮优化`);
-    
+
     // 执行优化
     const result = await performContentOptimization_ACU(workingContent, {
       currentLoop: currentLoop,
       userMessage: userMessage
     });
-    
+
     if (!result.success) {
       logDebug_ACU(`[正文优化-手动确认] 第 ${currentLoop} 轮优化失败:`, result.error);
       // 如果是第一轮就失败，显示错误
@@ -456,7 +465,7 @@ import { showOptimizationDiffDialogForLoop_ACU, showOptimizationDiff_ACU } from 
       // 后续轮次失败时结束优化流程。
       return true;
     }
-    
+
     // 检查是否有实际优化
     if (!result.optimizations || result.optimizations.length === 0) {
       logDebug_ACU(`[正文优化-手动确认] 第 ${currentLoop} 轮无需优化，原文已足够好`);
@@ -474,10 +483,10 @@ import { showOptimizationDiffDialogForLoop_ACU, showOptimizationDiff_ACU } from 
         return true;
       }
     }
-    
+
     // 累积优化项
     const newTotalOptimizations = totalOptimizations.concat(result.optimizations);
-    
+
     // 显示对比对话框
     return new Promise((resolve) => {
       showOptimizationDiffDialogForLoop_ACU(messageIndex, {
@@ -504,7 +513,12 @@ import { showOptimizationDiffDialogForLoop_ACU, showOptimizationDiff_ACU } from 
             resolve(nextResult);
           } else {
             // 所有轮次完成，应用最终结果。
-            await replaceChatMessage_ACU(messageIndex, result.optimizedContent);
+            const replaced = await replaceChatMessage_ACU(messageIndex, result.optimizedContent);
+            if (!replaced) {
+              showToastr_ACU('error', 'Đã tạo bản tối ưu nội dung chính, nhưng ghi vào tin nhắn trò chuyện thất bại, hãy kiểm tra trạng thái trò chuyện rồi thử lại.');
+              resolve(false);
+              return;
+            }
             showToastr_ACU('success', `Tối ưu nội dung hoàn tất, tổng ${totalLoops} vòng tối ưu, cộng dồn ${newTotalOptimizations.length} chỗ cải thiện`);
             resolve(true);
           }
@@ -537,7 +551,7 @@ import { showOptimizationDiffDialogForLoop_ACU, showOptimizationDiff_ACU } from 
       });
     });
   }
-  
+
   /**
    * 显示优化对比对话框（支持循环优化）
    */

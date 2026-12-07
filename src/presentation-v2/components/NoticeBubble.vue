@@ -31,6 +31,24 @@
         <p v-if="detailTitle" class="acu-notice-bubble__detail-title">{{ detailTitle }}</p>
         <p v-if="detailText" class="acu-notice-bubble__detail-text">{{ detailText }}</p>
       </div>
+      <details
+        v-if="errorHint"
+        :key="slide.key"
+        class="acu-notice-bubble__hint"
+        :data-hint-id="errorHint.id"
+        @toggle="onHintToggle"
+        @keydown.stop
+      >
+        <summary class="acu-notice-bubble__hint-summary">
+          <code v-if="errorCodeLabel" class="acu-notice-bubble__hint-code">{{ errorCodeLabel }}</code>
+          <span class="acu-notice-bubble__hint-text">{{ errorHint.summary }}</span>
+          <span class="acu-notice-bubble__hint-toggle">Cách xử lý</span>
+        </summary>
+        <ol class="acu-notice-bubble__hint-steps">
+          <li v-for="(step, index) in errorHint.steps" :key="index">{{ step }}</li>
+        </ol>
+      </details>
+      <p v-else-if="noticeCode" class="acu-notice-bubble__hint-code acu-notice-bubble__code">{{ noticeCode }}</p>
     </div>
     <div v-if="actionButtons.length || closable" class="acu-notice-bubble__tools">
       <button
@@ -65,6 +83,7 @@ import type { NoticeBubbleAppearance_ACU, NoticeBubbleSide_ACU } from "../../sha
 import type { NoticeAction_ACU } from "../../shared/notice-hub";
 import type { NoticeSlide } from "../composables/useNoticeCarousel";
 import type { ActivityTask, DeskPetRect } from "../composables/useTaskActivity";
+import { resolveErrorTextHint, type LogErrorHint } from "../composables/log-error-hints";
 
 const props = defineProps<{
   slide: NoticeSlide | null;
@@ -105,6 +124,79 @@ const tone = computed(() => {
 
 /** 错误始终显示真实内容，不受桌宠工作内容开关影响。 */
 const showRealContent = computed(() => props.showRealWork || tone.value === "error");
+
+/** 调用方随通知或任务传入的业务错误码（如续写的 CONTINUATION_*），只在错误气泡展示。 */
+const noticeCode = computed(() => {
+  const current = props.slide;
+  if (!current || tone.value !== "error") return "";
+  if (current.type === "notice") return current.notice.code || "";
+  if (current.type === "task") {
+    const taskWithCode = props.task as (ActivityTask & { code?: string }) | null;
+    return taskWithCode?.code || "";
+  }
+  return "";
+});
+
+/**
+ * 错误气泡附带与运行日志同一套规则的错误代码与处理步骤；
+ * 优先取未截断的 rawText 并透传结构化业务码；命中 generic 时给出轻量运行日志引导。
+ */
+const errorHint = computed<LogErrorHint | null>(() => {
+  const current = props.slide;
+  if (!current || tone.value !== "error") return null;
+  let source = "";
+  if (current.type === "notice") {
+    source = `${current.notice.title} ${current.notice.rawText || current.notice.text}`;
+  } else if (current.type === "task") {
+    source = `${props.task?.feature || ""} ${props.task?.detail || ""}`;
+  }
+  const code = noticeCode.value;
+  if (!source.trim() && !code) return null;
+  const hint = resolveErrorTextHint(source, code || undefined);
+  if (hint.id === "generic") {
+    return {
+      ...hint,
+      summary: "Vui lòng vào「Công cụ nâng cao」→「Nhật ký chạy」xem chi tiết lỗi đầy đủ.",
+      steps: [
+        "Mở「Công cụ nâng cao」→「Nhật ký chạy」của tiện ích, xem lỗi đầy đủ và ngữ cảnh trong các dòng nhật ký lân cận.",
+        "Nếu lặp lại, vào「Công cụ nâng cao」→「Nhật ký chạy」bấm「Xuất」, gửi nhật ký kèm các bước tái hiện cho tác giả.",
+      ],
+    };
+  }
+  return hint;
+});
+
+function isRedundantHintCode(businessCode: string, hintCode: string): boolean {
+  if (!businessCode || !hintCode) return false;
+  const biz = businessCode.toUpperCase();
+  const rule = hintCode.toUpperCase();
+  if (biz === rule || rule === "GENERIC") return true;
+  if (biz.startsWith(`${rule}_`)) return true;
+  if (rule === "CONFIG_STORAGE" && (biz.startsWith("CONFIG_STORAGE_") || biz.startsWith("CONFIG_PROFILE_"))) return true;
+  if (rule === "FILL" && (biz.startsWith("MANUAL_UPDATE_") || biz.startsWith("TABLE_UPDATE_"))) return true;
+  return false;
+}
+
+/** 业务错误码在前、规则错误码与 HTTP 状态码在后，同时去除冗余重复码。 */
+const errorCodeLabel = computed(() => {
+  const hint = errorHint.value;
+  const bizCode = noticeCode.value;
+  if (!hint) return bizCode;
+  const ruleCode = isRedundantHintCode(bizCode, hint.code) ? "" : hint.code;
+  const httpLabel = hint.httpStatus && hint.code !== `HTTP_${hint.httpStatus}`
+    ? `HTTP ${hint.httpStatus}`
+    : "";
+  return [bizCode, ruleCode, httpLabel].filter(Boolean).join(" · ");
+});
+
+const hintOpen = ref(false);
+
+/** 展开处理步骤时暂停轮播，方便看完；收起后继续。 */
+function onHintToggle(event: Event): void {
+  const open = (event.target as HTMLDetailsElement).open;
+  hintOpen.value = open;
+  emit(open ? "pause" : "resume");
+}
 
 const heading = computed(() => {
   const current = props.slide;
@@ -171,6 +263,8 @@ function toggleDetail(): void {
 }
 
 function onPointerLeave(event: PointerEvent): void {
+  // 展开处理步骤期间不恢复轮播，避免鼠标移出或触屏点按后立即关掉气泡。
+  if (hintOpen.value) return;
   // 触屏点按后会立刻触发 pointerleave；展开期间不因此恢复轮播。
   if (expanded.value && event.pointerType !== "mouse") return;
   emit("resume");
@@ -178,6 +272,7 @@ function onPointerLeave(event: PointerEvent): void {
 
 watch(() => props.slide?.key, () => {
   expanded.value = false;
+  hintOpen.value = false;
 });
 
 function onClose(): void {
@@ -328,17 +423,21 @@ onBeforeUnmount(() => {
   width: max-content;
   min-width: var(--acu-nb-min-width);
   max-width: min(var(--acu-nb-max-width), calc(100vw - 16px));
-  padding: 10px 12px 10px 14px;
+  padding: 11px 13px 11px 14px;
   border: 1px solid var(--bubble-border);
   border-radius: var(--acu-nb-radius);
-  background: var(--bubble-bg);
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--bubble-tone) 7%, var(--bubble-bg)) 0%, var(--bubble-bg) 58%);
   color: var(--bubble-text);
-  box-shadow: 0 10px 28px rgba(70, 50, 10, 0.18), 0 2px 6px rgba(70, 50, 10, 0.12);
+  box-shadow:
+    0 14px 34px rgba(52, 38, 10, 0.2),
+    0 3px 8px rgba(52, 38, 10, 0.12),
+    inset 0 1px 0 color-mix(in srgb, #fff 55%, transparent);
   font-family: var(--acu-nb-font-family);
   font-size: var(--acu-nb-font-size);
-  line-height: 1.5;
+  line-height: 1.55;
   pointer-events: auto;
-  animation: acu-notice-bubble-in 0.18s ease-out both;
+  animation: acu-notice-bubble-in 0.16s ease-out both;
 }
 
 .acu-notice-bubble *,
@@ -399,11 +498,25 @@ onBeforeUnmount(() => {
 }
 
 .acu-notice-bubble__heading {
-  margin: 0 0 2px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 3px;
   color: var(--bubble-tone);
-  font-size: calc(var(--acu-nb-font-size) - 1px);
+  font-size: calc(var(--acu-nb-font-size) - 0.5px);
   font-weight: 700;
-  letter-spacing: 0.2px;
+  letter-spacing: 0.01em;
+}
+
+/* 标题前的色点：用状态色代替图标，替换外观时随 --acu-nb-* 一起换色。 */
+.acu-notice-bubble__heading::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--bubble-tone);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--bubble-tone) 18%, transparent);
 }
 
 .acu-notice-bubble--joke .acu-notice-bubble__heading {
@@ -428,11 +541,12 @@ onBeforeUnmount(() => {
 }
 
 .acu-notice-bubble__detail {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--bubble-border);
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--bubble-border) 72%, transparent);
   max-height: var(--acu-nb-detail-max-height);
   overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .acu-notice-bubble__detail-title {
@@ -449,6 +563,86 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 
+/* 错误处理建议：扁平底色，不加描边，与正文同一列。 */
+.acu-notice-bubble__hint {
+  margin-top: 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bubble-tone) 7%, transparent);
+}
+
+.acu-notice-bubble__hint-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  padding: 5px 8px;
+  color: var(--bubble-text);
+  font-size: calc(var(--acu-nb-font-size) - 1px);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.acu-notice-bubble__hint-summary::-webkit-details-marker {
+  display: none;
+}
+
+.acu-notice-bubble__hint-summary:focus-visible {
+  outline: 2px solid var(--bubble-tone);
+  outline-offset: 1px;
+  border-radius: 6px;
+}
+
+.acu-notice-bubble__hint-code {
+  color: var(--bubble-tone);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: calc(var(--acu-nb-font-size) - 2px);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* 只有业务错误码、没有匹配到具体处理建议时，单独一行展示错误码。 */
+.acu-notice-bubble__code {
+  margin: 4px 0 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.acu-notice-bubble__hint-text {
+  flex: 1 1 12em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.acu-notice-bubble__hint-toggle {
+  flex: 0 0 auto;
+  color: var(--bubble-muted);
+  white-space: nowrap;
+}
+
+.acu-notice-bubble__hint-toggle::after {
+  content: " ▾";
+}
+
+.acu-notice-bubble__hint[open] .acu-notice-bubble__hint-toggle::after {
+  content: " ▴";
+}
+
+.acu-notice-bubble__hint-steps {
+  margin: 0;
+  padding: 0 8px 7px 26px;
+  max-height: var(--acu-nb-detail-max-height);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  color: var(--bubble-text);
+  font-size: calc(var(--acu-nb-font-size) - 1px);
+}
+
+.acu-notice-bubble__hint-steps li {
+  margin: 2px 0;
+  overflow-wrap: anywhere;
+}
+
 .acu-notice-bubble__tools {
   display: flex;
   flex: 0 0 auto;
@@ -458,21 +652,28 @@ onBeforeUnmount(() => {
 
 .acu-notice-bubble__action {
   appearance: none;
-  padding: 3px 9px;
-  border: 1px solid var(--bubble-tone);
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--bubble-tone) 62%, transparent);
   border-radius: 999px;
-  background: transparent;
+  background: color-mix(in srgb, var(--bubble-tone) 10%, transparent);
   color: var(--bubble-text);
   font: inherit;
   font-size: calc(var(--acu-nb-font-size) - 1px);
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
 .acu-notice-bubble__action.is-danger {
-  border-color: var(--acu-nb-danger);
+  border-color: color-mix(in srgb, var(--acu-nb-danger) 62%, transparent);
+  background: color-mix(in srgb, var(--acu-nb-danger) 10%, transparent);
   color: var(--acu-nb-danger-text);
+}
+
+.acu-notice-bubble__action:focus-visible {
+  outline: 2px solid var(--bubble-tone);
+  outline-offset: 1px;
 }
 
 .acu-notice-bubble__action:hover:not(:disabled) {
@@ -491,21 +692,24 @@ onBeforeUnmount(() => {
 
 .acu-notice-bubble__close {
   appearance: none;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   padding: 0;
   border: 0;
-  border-radius: 50%;
+  border-radius: 8px;
   background: transparent;
   color: var(--bubble-muted);
-  font-size: calc(var(--acu-nb-font-size) + 3px);
-  line-height: 20px;
+  font-size: calc(var(--acu-nb-font-size) + 2px);
+  line-height: 22px;
   cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
 }
 
-.acu-notice-bubble__close:hover {
-  background: rgba(120, 90, 30, 0.12);
+.acu-notice-bubble__close:hover,
+.acu-notice-bubble__close:focus-visible {
+  background: color-mix(in srgb, var(--bubble-tone) 14%, transparent);
   color: var(--bubble-text);
+  outline: none;
 }
 
 .acu-notice-bubble__tail {
@@ -514,6 +718,7 @@ onBeforeUnmount(() => {
   height: 12px;
   background: var(--bubble-bg);
   border: 1px solid var(--bubble-border);
+  border-radius: 2px;
   transform: rotate(45deg);
 }
 

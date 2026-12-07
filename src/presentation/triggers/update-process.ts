@@ -28,6 +28,7 @@ import {
     type BatchUpdateProgressContext,
 } from '../../service/table/update-orchestrator';
 import { collectV2CheckpointFloorsFromChat_ACU } from '../../service/table/table-history';
+import { isNonFillAiFloor_ACU } from '../../service/runtime/message-handler';
 
 // ============================================================
 // UI 辅助函数
@@ -101,9 +102,11 @@ function buildLegacyManualRefillRangeLabel_ACU(): string {
             .map((msg: any, index: number) => msg && !msg.is_user ? { index, aiFloor: 0 } : null)
             .filter((item): item is { index: number; aiFloor: number } => item !== null);
         aiItems.forEach((item, index) => { item.aiFloor = index + 1; });
+        // 与手动重填同口径：跳过与层数只数可填楼，显示的楼层号仍是 !is_user 序号。
+        const fillItems = aiItems.filter(item => !isNonFillAiFloor_ACU(chat[item.index]));
         const skip = Number.isFinite(Number(settings_ACU.skipUpdateFloors)) ? Math.max(0, Math.floor(Number(settings_ACU.skipUpdateFloors))) : 0;
-        const manualDepth = Number.isFinite(Number(settings_ACU.manualUpdateContextDepth)) && Number(settings_ACU.manualUpdateContextDepth) > 0 ? Math.floor(Number(settings_ACU.manualUpdateContextDepth)) : aiItems.length;
-        const effectiveAiItems = skip > 0 ? aiItems.slice(0, -skip) : aiItems.slice();
+        const manualDepth = Number.isFinite(Number(settings_ACU.manualUpdateContextDepth)) && Number(settings_ACU.manualUpdateContextDepth) > 0 ? Math.floor(Number(settings_ACU.manualUpdateContextDepth)) : fillItems.length;
+        const effectiveAiItems = skip > 0 ? fillItems.slice(0, -skip) : fillItems.slice();
         const contextItems = manualDepth > 0 ? effectiveAiItems.slice(-manualDepth) : effectiveAiItems;
         if (!contextItems.length) return 'Chưa có tầng AI nào để điền lại';
         return formatLegacyAiFloorRange_ACU(contextItems[0].aiFloor, contextItems[contextItems.length - 1].aiFloor);
@@ -234,6 +237,9 @@ export async function proceedWithCardUpdate_ACU(
         );
 
         // UI：根据返回值决定后续 UI 操作
+        if (result.postCommitWarnings?.length && !isSilentMode && showFinalErrorToast && !executionOptions.planManaged) {
+            showToastr_ACU('warning', [...new Set(result.postCommitWarnings.map(warning => warning.message))].join('\n'));
+        }
         if (result.success && !isSilentMode && progressTask) {
             setTimeout(() => {
                 notifyTableUpdate();
@@ -276,6 +282,9 @@ export async function processUpdates_ACU(indicesToUpdate: number[], mode = 'auto
     );
 
     // UI：根据返回值显示错误 toast
+    if (result.postCommitWarnings?.length && !options.planManaged) {
+        showToastr_ACU('warning', [...new Set(result.postCommitWarnings.map(warning => warning.message))].join('\n'));
+    }
     if (!result.success && !result.aborted && result.error) {
         showToastr_ACU('error', result.error);
     }
@@ -322,7 +331,7 @@ export async function handleManualUpdate_ACU(options: { skipConfirm?: boolean } 
             'Thao tác rủi ro cao: hệ thống sẽ xóa checkpoint và nhật ký tăng dần V2 của các bảng đã chọn trong phạm vi điền lại, rồi dùng trạng thái đã dọn làm nền để điền lại, cuối cùng ghi checkpoint đơn bảng mới.\n' +
             'Nếu checkpoint bị xóa là mốc dữ liệu duy nhất của các bảng này, dữ liệu bảng của các tầng trước đó sẽ không thể khôi phục.\n' +
             'checkpoint ranh giới giữ lại được tính theo tầng phản hồi AI, sẽ tự động cuộn để tạo sau khi đạt cửa sổ giữ lại và đệm 20 tầng AI.\n' +
-            'checkpoint ngoài phạm vi, dữ liệu bảng của lịch sử trò chuyện ngoài phạm vi và các bảng không được chọn sẽ không bị xóa. Khi thực hiện thất bại hoặc bị dừng sẽ khôi phục về trạng thái trước thao tác này.',
+            'Checkpoint ngoài phạm vi, dữ liệu bảng của lịch sử trò chuyện ngoài phạm vi và các bảng không chọn sẽ không bị xóa. Các lô đã cam kết không tự hoàn tác; nếu thất bại hoặc dừng giữa chừng sẽ giữ các lô đã xong và ghi điểm dừng, lần điền lại thủ công sau có thể chạy tiếp.',
             { confirmLabel: 'Xác nhận và tiếp tục', cancelLabel: 'Hủy' }
         );
 
@@ -362,7 +371,9 @@ export async function handleManualUpdate_ACU(options: { skipConfirm?: boolean } 
 
         // UI：根据返回值显示 toast
         if (result.success) {
-            showToastr_ACU(result.checkpointWarning ? 'warning' : 'success', result.checkpointWarning ? `Cập nhật thủ công hoàn tất, nhưng tạo checkpoint ranh giới giữ lại của tầng AI thất bại: ${result.checkpointWarning}` : 'Cập nhật thủ công hoàn tất!');
+            const warnings = [...new Set(result.postCommitWarnings?.map(warning => warning.message) || [])];
+            if (result.checkpointWarning) warnings.push(`Lập checkpoint ranh giới giữ lại tầng AI thất bại: ${result.checkpointWarning}`);
+            showToastr_ACU(warnings.length ? 'warning' : 'success', ['Cập nhật thủ công hoàn tất!', ...warnings].join('\n'));
             updateStatusDisplay();
             notifyTableUpdate();
 

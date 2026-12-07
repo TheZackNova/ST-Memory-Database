@@ -79,7 +79,7 @@ describe('ApiPage', () => {
     const { mount } = await mountApiPage(settings);
     const page = document.querySelector('.acu-v2-api-page');
     expect(page!.textContent).toContain('Preset API điền bảng「ghost」không còn tồn tại');
-    expect(page!.textContent).toContain('cài đặt đã lưu sẽ không bị tự ghi lại');
+    expect(page!.textContent).toContain('cài đặt gốc sẽ không tự đổi');
     expect(settings.tableApiPreset).toBe('ghost');
     mount.__resetAcuV2MountForTests();
   });
@@ -100,7 +100,7 @@ describe('ApiPage', () => {
     // Active preset shown in preset panel and opened in config panel.
     expect(page!.textContent).toContain('beta');
     expect(page!.textContent).not.toContain('流式输出');
-    expect(page!.textContent).toContain('cuộc trò chuyện hiện tại');
+    expect(page!.textContent).toContain('Cấu hình API cho các chức năng của cơ sở dữ liệu. Lưu thất bại thì kiểm tra cách kết nối, URL, API Key và tên mô hình. Hộp thả xuống để đổi preset hiện tại, bấm ngôi sao để đặt làm mặc định toàn cục, các nút để thêm hoặc xóa.');
     expect(page!.textContent).not.toContain('当前配置状态');
     expect(page!.textContent).not.toContain('已保存预设');
     expect(page!.textContent).toContain('Tên preset');
@@ -111,7 +111,12 @@ describe('ApiPage', () => {
     const apiPanel = Array.from(page!.querySelectorAll<HTMLElement>('.acu-panel'))
       .find(panel => panel.querySelector('.acu-panel__title')?.textContent?.includes('Preset API'))!;
     expect(Array.from(page!.querySelectorAll<HTMLElement>('.acu-panel'))[0]).toBe(apiPanel);
-    expect(apiPanel.querySelector('.acu-toggle')).toBeNull();
+    // 面板里唯一的开关是预设级「API工具调用」；旧预设缺少该字段时按开启显示。
+    const panelToggles = apiPanel.querySelectorAll<HTMLButtonElement>('.acu-toggle');
+    expect(panelToggles).toHaveLength(1);
+    expect(panelToggles[0].dataset.acuApiContextToolToggle).toBe('1');
+    expect(panelToggles[0].getAttribute('aria-label')).toBe('Gọi công cụ API');
+    expect(panelToggles[0].getAttribute('aria-checked')).toBe('true');
     expect(apiPanel.querySelector('button[title="Tạo preset mới"]')).not.toBeNull();
     expect(apiPanel.querySelector('button[title="Xóa preset hiện tại"]')).not.toBeNull();
     expect(document.body.textContent).not.toContain('Quản lý preset API');
@@ -119,6 +124,31 @@ describe('ApiPage', () => {
     // No import/export buttons (API presets are sensitive)
     expect(page!.textContent).not.toContain('Nhập');
     expect(page!.textContent).not.toContain('Xuất');
+
+    mount.__resetAcuV2MountForTests();
+  });
+
+  it('酒馆渠道的提示词后处理只展示五个语义选项', async () => {
+    const settings = createSettings();
+    settings.apiPresetBindingsByChat['chat-page'].presetName = 'alpha';
+    const { mount } = await mountApiPage(settings);
+
+    const page = document.querySelector('.acu-v2-api-page') as HTMLElement;
+    const row = Array.from(page.querySelectorAll('.acu-form-row'))
+      .find(item => (item.textContent || '').includes('Xử lý hậu kỳ prompt')) as HTMLElement;
+    const trigger = row.querySelector('.acu-select__trigger') as HTMLButtonElement;
+    expect(trigger.disabled).toBe(false);
+    trigger.click();
+    await Promise.resolve();
+
+    const options = Array.from(document.querySelectorAll('.acu-select__item')) as HTMLElement[];
+    expect(options.map(option => option.textContent?.trim())).toEqual([
+      'Chưa chọn',
+      'Gộp các lượt nói liên tiếp cùng vai trò',
+      'Bán nghiêm ngặt (buộc vai trò luân phiên)',
+      'Nghiêm ngặt (buộc vai trò luân phiên, người dùng trước)',
+      'Một tin nhắn người dùng duy nhất',
+    ]);
 
     mount.__resetAcuV2MountForTests();
   });

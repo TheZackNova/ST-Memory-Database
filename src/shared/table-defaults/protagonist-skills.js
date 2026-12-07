@@ -5,11 +5,11 @@ export const protagonistSkillsSheet = {
   uid: "sheet_lEARaBa8",
   name: "Bảng kỹ năng nhân vật chính",
   sourceData: {
-    note: "Ghi lại tất cả kỹ năng mà nhân vật chính có được. (Số cột đánh số từ 0, khớp với chỉ số cột trong dữ liệu bảng)\n- Cột 0: Tên kỹ năng - Tên của kỹ năng, không được trùng với kỹ năng đã có trong bảng.\n- Cột 1: Loại kỹ năng - Loại của kỹ năng (ví dụ: \u201CBị động\u201D, \u201CChủ động\u201D).\n- Cột 2: Cấp độ/Giai đoạn - Cấp độ hoặc giai đoạn hiện tại của kỹ năng.\n- Cột 3: Mô tả hiệu quả - Hiệu quả cụ thể của kỹ năng ở cấp độ hiện tại.",
-    initNode: "Khi khởi tạo game, dựa theo thiết lập để thêm kỹ năng ban đầu cho nhân vật chính.",
-    deleteNode: "Xóa khi kỹ năng bị tước đoạt hoặc thay thế vì cốt truyện.\nVí dụ SQL: DELETE FROM protagonist_skills WHERE skill_name = 'Kỹ năng bị tước đoạt';",
-    updateNode: "Cập nhật cấp độ/giai đoạn và mô tả hiệu quả khi kỹ năng đã có được nâng cấp.\nVí dụ SQL: UPDATE protagonist_skills SET skill_level = 'Lv.3', effect_desc = 'Mô tả hiệu quả mới' WHERE skill_name = 'Hỏa cầu thuật';",
-    insertNode: "Thêm khi nhân vật chính có được kỹ năng mới.\nVí dụ SQL: INSERT INTO protagonist_skills (skill_name, skill_type, skill_level, effect_desc) VALUES ('Kỹ năng mới', 'Chủ động', 'Lv.1', 'Mô tả hiệu quả');",
+    note: "Ghi lại các kỹ năng, sở trường hoặc năng lực đặc biệt nhân vật chính nắm giữ.\n\n【Định nghĩa cột】 (số cột đánh từ 0)\n- Cột 0: Tên kỹ năng skill_name (bắt buộc, duy nhất, không được trùng tên)\n- Cột 1: Loại kỹ năng skill_type (enum: Chủ động / Bị động)\n- Cột 2: Cấp độ/Giai đoạn skill_level (ví dụ “Nhập môn”, “Thành thạo”, “Tinh thông” hoặc ký hiệu cấp độ)\n- Cột 3: Mô tả hiệu quả effect_desc (ghi ngắn gọn hiệu quả ở giai đoạn hiện tại)",
+    initNode: "Khi khởi tạo câu chuyện, thêm kỹ năng hoặc sở trường ban đầu cho nhân vật chính theo thiết lập; nếu thế giới quan hoặc phần mở đầu không có thiết lập tương ứng thì để trống, không chèn hàng, tuyệt đối không bịa.",
+    deleteNode: "Khi kỹ năng bị mất hoặc bị thay thế do cốt truyện thì xóa theo skill_name.\nVí dụ SQL: DELETE FROM protagonist_skills WHERE skill_name = 'Kỹ năng cũ';",
+    updateNode: "Khi độ thành thạo, giai đoạn hoặc hiệu quả của kỹ năng đã có thay đổi thì cập nhật theo skill_name.\nVí dụ SQL: UPDATE protagonist_skills SET skill_level = 'Tinh thông', effect_desc = 'Có thể nhanh chóng cầm máu băng bó trong điều kiện thiếu sáng' WHERE skill_name = 'Sơ cứu dã ngoại';",
+    insertNode: "Thêm khi nhân vật chính học được kỹ năng hoặc sở trường mới.\nVí dụ SQL: INSERT INTO protagonist_skills (skill_name, skill_type, skill_level, effect_desc) VALUES ('Sơ cứu dã ngoại', 'Chủ động', 'Thành thạo', 'Dùng vật tư y tế cơ bản xử lý vết thương ngoài');",
     ddl: `CREATE TABLE protagonist_skills ( -- Bảng kỹ năng nhân vật chính
   row_id INTEGER PRIMARY KEY, -- Số hàng
   skill_name TEXT NOT NULL UNIQUE, -- Tên kỹ năng

@@ -16,8 +16,7 @@
     </div>
 
     <p v-if="clearPending" class="acu-v2-continuation-materials__confirm">
-      Xóa sạch sẽ xóa tác vụ viết tiếp hiện tại, bản ghi phiên của Agent chính và snapshot tài liệu cục bộ (phục bút, chênh lệch thông tin, ràng buộc dài hạn, tổng cương truyện, niên đại học, kho tư liệu bách khoa, yêu cầu người dùng).
-      Các tầng nội dung tiểu thuyết không bị ảnh hưởng; sau khi xóa có thể lên kế hoạch lại từ cốt truyện hiện tại.
+      Xóa trống sẽ xóa tác vụ viết tiếp hiện tại, bản ghi phiên và các tài liệu cục bộ như phục bút/dàn ý tổng/bách khoa, không ảnh hưởng nội dung truyện, sau đó có thể lập kế hoạch lại.
       <span class="acu-v2-continuation-materials__confirm-actions">
         <AcuButton variant="danger" :loading="busy" @click="confirmClear">Xác nhận xóa sạch</AcuButton>
         <AcuButton @click="clearPending = false">Hủy</AcuButton>
@@ -74,7 +73,7 @@
 
           <details class="acu-v2-continuation-materials__json">
             <summary>Sửa JSON gốc</summary>
-            <p class="acu-v2-continuation-materials__card-meta">Khi sửa mục tiêu lượt, hãy đối chiếu đồng thời pacing, function, mainlineDelta, timeAdvance và timeAnchor; các trường ngữ nghĩa còn thiếu khi lưu sẽ được bổ sung mặc định theo pacing và gắn nhãn «Hệ thống bổ sung»; trường đánh dấu inferred sau khi đổi sang giá trị rõ ràng thì nhãn tự biến mất.</p>
+            <p class="acu-v2-continuation-materials__card-meta">Khi sửa mục tiêu lượt nên kiểm tra luôn nhịp độ, vai trò, tiến triển tuyến chính và thiết lập thời gian; mục điền thiếu sẽ tự điền mặc định và đánh dấu “Hệ thống bổ sung”, sửa tay xong dấu này tự biến mất.</p>
             <AcuTextarea :model-value="outlineDraft" :rows="16" @update:model-value="onOutlineInput" />
             <p v-if="outlineError" class="acu-v2-continuation-materials__error">{{ outlineError }}</p>
             <div class="acu-v2-continuation-materials__actions">
@@ -92,7 +91,7 @@
           :open="expandedHistoryStageIds.has(stage.stageId)"
           @toggle="onHistoryStageToggle(stage.stageId, $event)"
         >
-          <summary>Giai đoạn {{ stage.stageNumber }} · {{ stage.status }} · {{ stage.completedTurns }} / {{ stageTotalTurns(stage) }} lượt</summary>
+          <summary>Giai đoạn {{ stage.stageNumber }} · {{ formatContinuationStageStatus(stage.status) }} · {{ stage.completedTurns }} / {{ stageTotalTurns(stage) }} lượt</summary>
           <template v-if="expandedHistoryStageIds.has(stage.stageId)">
           <template v-for="revision in [displayRevision(stage)]" :key="revision?.revision ?? 'no-revision'">
             <section v-if="revision" class="acu-v2-continuation-materials__outline-summary">
@@ -107,7 +106,7 @@
           <details v-if="olderRevisions(stage).length" class="acu-v2-continuation-materials__history">
             <summary>Revision cũ ({{ olderRevisions(stage).length }})</summary>
             <details v-for="revision in olderRevisions(stage)" :key="revision.revision" class="acu-v2-continuation-materials__history-revision">
-              <summary>revision {{ revision.revision }} · {{ revision.reason }} · {{ revision.outline.title }}</summary>
+              <summary>Bản sửa {{ revision.revision }} · {{ formatContinuationRevisionReason(revision.reason) }} · {{ revision.outline.title }}</summary>
               <ol class="acu-v2-continuation-materials__list"><li v-for="node in revision.outline.nodes" :key="node.id"><strong>{{ node.title }}</strong>: {{ node.goal }}</li></ol>
             </details>
           </details>
@@ -119,8 +118,7 @@
     <!-- 本地资料：伏笔 / 信息差 / 长期约束 分类型结构化展示，各自独立 JSON 编辑与保存 -->
     <template v-else-if="activeTab === 'modules'">
       <p class="acu-v2-continuation-materials__meta">
-        Tài liệu cục bộ do Agent phụ kết toán và ghi, cũng có thể sửa thủ công theo từng mô-đun tại đây. Khi lưu sẽ qua cùng bước kiểm tra cấu trúc như Agent phụ và tăng số sửa đổi;
-        mỗi mô-đun lưu độc lập, chỉ gửi dữ liệu của mô-đun đó, không ảnh hưởng mô-đun khác (kể cả bản nháp chưa lưu).
+        Tài liệu cục bộ do Agent phụ tự cập nhật, cũng có thể sửa thủ công ở đây. Mỗi mô-đun lưu độc lập, không ảnh hưởng nhau.
       </p>
       <p v-if="materials.snapshot.value" class="acu-v2-continuation-materials__meta">
         Mốc kết toán: tầng  {{ materials.snapshot.value.settledThroughIndex }} ·
@@ -296,7 +294,7 @@
       <!-- 故事年代学账本 -->
       <details class="acu-v2-continuation-materials__block" open>
         <summary>Sổ niên đại học truyện · {{ materials.snapshot.value?.chronology.length ?? 0 }} mục<span v-if="materials.modules.chronology.dirty" class="acu-v2-continuation-materials__badge">Chưa lưu</span></summary>
-        <p v-if="!materials.snapshot.value?.chronology.length" class="acu-v2-continuation-materials__empty">Chưa có bản ghi thời gian truyện đã kết toán. Sự thật về thời gian do agent bảo trì kết toán đăng ký dựa trên nội dung thực; các trường thời gian trong dàn ý chỉ là kế hoạch.</p>
+        <p v-if="!materials.snapshot.value?.chronology.length" class="acu-v2-continuation-materials__empty">Chưa có thời gian truyện nào được ghi. Ở đây chỉ ghi thời gian đã diễn ra trong nội dung, thời gian trong dàn ý chỉ là kế hoạch.</p>
         <div v-else class="acu-v2-continuation-materials__cards">
           <div
             v-for="entry in materials.snapshot.value.chronology"
@@ -330,9 +328,7 @@
     <!-- 百科资料库：web-researcher 从互联网查到的原作/公开设定，按实体分条 -->
     <template v-else-if="activeTab === 'webRefs'">
       <p class="acu-v2-continuation-materials__meta">
-        Kho tư liệu bách khoa do Agent phụ web-researcher ghi sau khi tra từ Moegirl, Wikipedia, Baidu Baike hoặc trang web, chia mục theo thực thể (nhân vật, pháp thuật, vật phẩm, sự kiện…).
-        Mỗi mục chỉ có «tên + giới thiệu một câu», chi tiết theo định dạng tự do. Ngữ cảnh Agent chỉ chèn dòng xem trước, chi tiết do chúng đọc kỹ theo ID.
-        Nó ghi lại thiết lập gốc/công khai, không phải sự thật đã xảy ra trong truyện này; khi mâu thuẫn với Sổ thế giới hoặc nội dung chính thì lấy cái sau làm chuẩn.
+        Lưu thiết lập nguyên tác tra được trên mạng (nhân vật, vật phẩm, v.v.), bình thường chỉ cho Agent xem tên và giới thiệu một câu, khi cần mới xem chi tiết. Khi mâu thuẫn với sổ thế giới hoặc nội dung chính thì lấy hai thứ sau làm chuẩn.
       </p>
       <p v-if="materials.snapshot.value" class="acu-v2-continuation-materials__meta">
         Mục {{ materials.snapshot.value.webRefs.length }} (đang hoạt động {{ materials.snapshot.value.webRefs.filter(entry => !entry.retired).length }}) · số sửa đổi  {{ materials.snapshot.value.revisions.webRefs }}
@@ -367,7 +363,7 @@
       </div>
       <details class="acu-v2-continuation-materials__json">
         <summary>Sửa JSON gốc</summary>
-        <p class="acu-v2-continuation-materials__card-meta">Mỗi mục cần tối thiểu id, title (tên), url, brief (giới thiệu một câu); summary là chi tiết định dạng tự do, tags tùy chọn. Nguyên văn trang web không được lưu. Mục thêm thủ công có thể ghi source là web.</p>
+        <p class="acu-v2-continuation-materials__card-meta">Mỗi mục điền ít nhất id, tên, địa chỉ web và giới thiệu một câu, chi tiết và thẻ là tùy chọn, nội dung gốc của trang web không được lưu.</p>
         <AcuTextarea :model-value="materials.modules.webRefs.draft" :rows="14" @update:model-value="value => materials.updateDraft('webRefs', value)" />
         <p v-if="materials.modules.webRefs.error" class="acu-v2-continuation-materials__error">{{ materials.modules.webRefs.error }}</p>
         <div class="acu-v2-continuation-materials__actions">
@@ -380,7 +376,7 @@
     <!-- 用户要求：Agent 会话里用户累计提出的任务要求 -->
     <template v-else-if="activeTab === 'userRequirements'">
       <p class="acu-v2-continuation-materials__meta">
-        Yêu cầu người dùng được duy trì thủ công trong kho tài liệu. Khi tạo tác vụ, yêu cầu ban đầu được ghi thành mục đầu tiên; mỗi thẻ là một yêu cầu, khi lưu tự chuyển thành mảng chuỗi.
+        Quản lý thủ công yêu cầu người dùng ở đây, mỗi thẻ là một yêu cầu, sửa xong lưu là được.
       </p>
       <p v-if="materials.snapshot.value" class="acu-v2-continuation-materials__meta">
         Mục {{ materials.snapshot.value.userRequirements.length }} · số sửa đổi  {{ materials.snapshot.value.revisions.userRequirements }}
@@ -405,7 +401,7 @@
     <!-- 故事总纲：结构化展示 + JSON 编辑 -->
     <template v-else-if="activeTab === 'storyArc'">
       <p class="acu-v2-continuation-materials__meta">
-        Tổng cương truyện do Agent phụ arc-architect duy trì: một mục hướng đi toàn truyện + vài bậc theo tập. Cũng có thể sửa thủ công tại đây, khi lưu qua cùng bước kiểm tra cấu trúc và tăng số sửa đổi.
+        Dàn ý tổng của truyện gồm định hướng toàn bộ và kế hoạch từng quyển, do Agent phụ duy trì, cũng có thể sửa thủ công ở đây.
       </p>
       <p v-if="materials.snapshot.value" class="acu-v2-continuation-materials__meta">
         Tổng cương {{ materials.snapshot.value.storyArc.length }} mục · số sửa đổi  {{ materials.snapshot.value.revisions.storyArc }}
@@ -455,6 +451,7 @@ import AcuButton from './_lib/AcuButton.vue';
 import AcuTextarea from './_lib/AcuTextarea.vue';
 import UserRequirementsEditor from './UserRequirementsEditor.vue';
 import { useContinuationMaterials, CONTINUATION_MATERIAL_MODULE_LABELS_ACU } from '../composables/useContinuationMaterials';
+import { formatContinuationRevisionReason, formatContinuationStageStatus } from '../copy/error-enum-labels';
 
 import type { ContinuationStage_ACU, ContinuationTask_ACU, StageOutline_ACU, StageRevision_ACU } from '../../service/continuation/model'; // arch-ok: 仅类型导入，用于 props 标注，编译后无运行时依赖
 import type { AgentWritableModule_ACU } from '../../service/continuation/agent/agent-model'; // arch-ok: 仅类型导入，用于 emits 与分栏记录标注，编译后无运行时依赖

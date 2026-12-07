@@ -13,6 +13,7 @@ import { buildDefaultContinuationAgentPrompts_ACU } from '../../service/continua
 import { adaptContinuationAgentPromptsToToolMode_ACU, adaptContinuationPromptSegmentsToToolMode_ACU } from '../../service/continuation/agent/agent-prompt-mode';
 import { useAgentToolMode } from './useAgentToolMode';
 import { useToastStore } from '../stores/toast-store';
+import { formatContinuationStopReason, formatContinuationTaskStatus } from '../copy/error-enum-labels';
 import { getContinuationGenerationDebug_ACU, continuationDebugErrorType_ACU, type ContinuationGenerationDebug_ACU } from '../../service/continuation/generation-debug';
 
 /** 连续高压轮上限的可配置上界。页面是 .vue，不能直接 import 服务层常量，由本组合式函数中转。 */
@@ -62,6 +63,12 @@ function getRuntimeActions_ACU(runtime: ContinuationRuntime_ACU): ContinuationRu
 function errorMessage_ACU(error: unknown): string {
   if (error instanceof ContinuationValidationError_ACU) return error.error.message;
   return error instanceof Error ? error.message : 'Thao tác viết tiếp thông minh thất bại';
+}
+
+/** 续写结构化错误保留 code 给桌宠气泡展示；其他异常维持原有选项形状。 */
+function errorToastOptions_ACU(error: unknown): { muteable: false; code?: string } {
+  if (error instanceof ContinuationValidationError_ACU && error.error.code) return { muteable: false, code: error.error.code };
+  return { muteable: false };
 }
 
 export function useContinuationRuntime() {
@@ -162,7 +169,7 @@ export function useContinuationRuntime() {
       envelope.value = resolveRuntime().read();
     } catch (error) {
       envelope.value = null;
-      toast.error(errorMessage_ACU(error), { muteable: false });
+      toast.error(errorMessage_ACU(error), errorToastOptions_ACU(error));
     }
   }
 
@@ -175,7 +182,7 @@ export function useContinuationRuntime() {
       .then(() => { if (isCurrent(current, epoch)) refresh(); })
       .catch(error => {
         if (!isCurrent(current, epoch)) return;
-        toast.error(errorMessage_ACU(error), { muteable: false });
+        toast.error(errorMessage_ACU(error), errorToastOptions_ACU(error));
         refresh();
       })
       .finally(() => {
@@ -200,7 +207,7 @@ export function useContinuationRuntime() {
     try { current = resolveRuntime(); }
     catch (error) {
       onError?.(error);
-      if (!suppressErrorToast) toast.error(errorMessage_ACU(error), { muteable: false });
+      if (!suppressErrorToast) toast.error(errorMessage_ACU(error), errorToastOptions_ACU(error));
       return Promise.resolve(false);
     }
     return runInRuntimeScope_ACU(current, captureRuntimeScope(current), action, replaceActive, suppressErrorToast, onError);
@@ -266,7 +273,7 @@ export function useContinuationRuntime() {
       if (error instanceof ContinuationValidationError_ACU && error.error.code === 'CONTINUATION_INTERNAL_REQUEST_STALE') {
         toast.info(error.error.message);
       } else {
-        toast.error(errorMessage_ACU(error), { muteable: false });
+        toast.error(errorMessage_ACU(error), errorToastOptions_ACU(error));
       }
       refresh();
       return false;
@@ -306,9 +313,9 @@ export function useContinuationRuntime() {
     const current = task.value;
     if (!current) return 'Chưa tạo tác vụ';
     if (isAwaitingHostResult.value) return 'Đang chờ nội dung từ máy chủ';
-    const parts: string[] = [current.status];
+    const parts: string[] = [formatContinuationTaskStatus(current.status)];
     if (current.stopReason && ['paused', 'completed', 'failed', 'abandoned'].includes(current.status)) {
-      parts.push(CONTINUATION_STOP_REASON_LABELS_ACU[current.stopReason] ?? current.stopReason);
+      parts.push(formatContinuationStopReason(current.stopReason));
     }
     if (current.lastError && ['paused', 'failed'].includes(current.status)) {
       parts.push(`Lỗi gần nhất: ${current.lastError.message}`);
@@ -332,7 +339,7 @@ export function useContinuationRuntime() {
     if (!text.trim()) return false;
     let current: ContinuationRuntime_ACU;
     try { current = resolveRuntime(); }
-    catch (error) { toast.error(errorMessage_ACU(error), { muteable: false }); return false; }
+    catch (error) { toast.error(errorMessage_ACU(error), errorToastOptions_ACU(error)); return false; }
     const epoch = pageEpoch;
     const actions = getRuntimeActions_ACU(current);
     const actionBeforeMessage = actions.activeAction;
@@ -360,18 +367,26 @@ export function useContinuationRuntime() {
       }
       if (actions.stopEpoch !== epochAtStart || actions.messageEpoch !== messageAtStart) return true;
       let startFailure = '';
-      const started = await runInRuntimeScope_ACU(current, isRuntimeCurrent, runtime => runtime.continueTask(), actionBeforeMessage !== null, true, error => { startFailure = errorMessage_ACU(error); });
+      let startFailureCode = '';
+      const started = await runInRuntimeScope_ACU(current, isRuntimeCurrent, runtime => runtime.continueTask(), actionBeforeMessage !== null, true, error => {
+        startFailure = errorMessage_ACU(error);
+        if (error instanceof ContinuationValidationError_ACU && error.error.code) startFailureCode = error.error.code;
+      });
       if (!isRuntimeCurrent()) return false;
       if (actions.stopEpoch !== epochAtStart || actions.messageEpoch !== messageAtStart) return true;
       if (!started) {
         // 启动失败的原因已由编排器落成 lastError（或就是被拒的异常本身）；只说「失败」用户没法判断下一步。
         const reason = startFailure || task.value?.lastError?.message || (busy.value ? 'Một thao tác viết tiếp khác đang thực thi' : '');
-        toast.error(reason ? `Tin nhắn đã được lưu nhưng khởi động viết tiếp thất bại: ${reason}` : 'Tin nhắn đã được lưu nhưng khởi động viết tiếp thất bại.', { muteable: false });
+        const code = startFailureCode || task.value?.lastError?.code;
+        toast.error(
+          reason ? `Tin nhắn đã được lưu nhưng khởi động viết tiếp thất bại: ${reason}` : 'Tin nhắn đã được lưu nhưng khởi động viết tiếp thất bại.',
+          code ? { muteable: false, code } : { muteable: false },
+        );
       }
       return true;
     } catch (error) {
       if (!isCurrent(current, epoch)) return false;
-      toast.error(errorMessage_ACU(error), { muteable: false });
+      toast.error(errorMessage_ACU(error), errorToastOptions_ACU(error));
       refresh();
       return false;
     }
@@ -391,7 +406,7 @@ export function useContinuationRuntime() {
   async function stopTask(): Promise<void> {
     let current: ContinuationRuntime_ACU;
     try { current = resolveRuntime(); }
-    catch (error) { toast.error(errorMessage_ACU(error), { muteable: false }); return; }
+    catch (error) { toast.error(errorMessage_ACU(error), errorToastOptions_ACU(error)); return; }
     const epoch = pageEpoch;
     const isRuntimeCurrent = captureRuntimeScope(current);
     getRuntimeActions_ACU(current).stopEpoch += 1;
@@ -402,7 +417,7 @@ export function useContinuationRuntime() {
       const result = await current.orchestrator.stopTask();
       if (isCurrent(current, epoch)) envelope.value = result.envelope;
     } catch (error) {
-      if (isCurrent(current, epoch)) toast.error(errorMessage_ACU(error), { muteable: false });
+      if (isCurrent(current, epoch)) toast.error(errorMessage_ACU(error), errorToastOptions_ACU(error));
     } finally {
       try {
         if (isRuntimeCurrent()) current.stopGeneration();
@@ -451,7 +466,7 @@ export function useContinuationRuntime() {
   async function saveSettings(settings: ContinuationSettings_ACU): Promise<'saved' | 'busy' | 'failed'> {
     let current: ContinuationRuntime_ACU;
     try { current = resolveRuntime(); }
-    catch (error) { toast.error(errorMessage_ACU(error), { muteable: false }); return 'failed'; }
+    catch (error) { toast.error(errorMessage_ACU(error), errorToastOptions_ACU(error)); return 'failed'; }
     const epoch = pageEpoch;
     if (busy.value) return 'busy';
     busy.value = true;
@@ -464,7 +479,7 @@ export function useContinuationRuntime() {
     } catch (error) {
       if (!isCurrent(current, epoch)) return 'failed';
       if (error instanceof ContinuationValidationError_ACU && error.error.code === 'CONTINUATION_OPERATION_BUSY') return 'busy';
-      toast.error(errorMessage_ACU(error), { muteable: false });
+      toast.error(errorMessage_ACU(error), errorToastOptions_ACU(error));
       refresh();
       return 'failed';
     } finally {
@@ -537,7 +552,7 @@ export function useContinuationRuntime() {
   async function clearData(): Promise<boolean> {
     let current: ContinuationRuntime_ACU;
     try { current = resolveRuntime(); }
-    catch (error) { toast.error(errorMessage_ACU(error), { muteable: false }); return false; }
+    catch (error) { toast.error(errorMessage_ACU(error), errorToastOptions_ACU(error)); return false; }
     const epoch = pageEpoch;
     if (busy.value) return false;
     busy.value = true;
@@ -550,7 +565,7 @@ export function useContinuationRuntime() {
       return true;
     } catch (error) {
       if (!isCurrent(current, epoch)) return false;
-      toast.error(errorMessage_ACU(error), { muteable: false });
+      toast.error(errorMessage_ACU(error), errorToastOptions_ACU(error));
       refresh();
       return false;
     } finally {

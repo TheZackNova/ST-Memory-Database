@@ -36,6 +36,7 @@ import { computed } from 'vue';
 import AcuButton from './_lib/AcuButton.vue';
 import WorldSimulationSessionFeed from './WorldSimulationSessionFeed.vue';
 import { formatWorldSimulationAnchorStaleDiff_ACU } from '../simulation/world-simulation-anchor-diff';
+import { formatWorldSimulationStopReason } from '../copy/error-enum-labels';
 import type { WorldSimulationSessionEntry_ACU } from '../../service/simulation/agent/agent-session-log'; // arch-ok: 仅类型导入，用于 props 标注，编译后无运行时依赖
 import type { WorldSimulationTask_ACU } from '../../service/simulation/model'; // arch-ok: 仅类型导入，用于 props 标注，编译后无运行时依赖
 import type { WorldSimulationError_ACU } from '../../service/simulation/model'; // arch-ok: 仅类型导入，用于 props 标注，编译后无运行时依赖
@@ -84,7 +85,7 @@ const placeholder = computed(() => {
 });
 
 const notice = computed(() => {
-  if (props.task?.stopReason) return `Tác vụ đã dừng: ${props.task.stopReason}. Nhập chỉ dẫn mới rồi gửi để tiếp tục.`;
+  if (props.task?.stopReason) return `Tác vụ đã dừng: ${formatWorldSimulationStopReason(props.task.stopReason)}. Nhập chỉ thị mới rồi gửi để tiếp tục.`;
   if (props.lastError) return `Lần trước thất bại: ${props.lastError.message}`;
   return '';
 });

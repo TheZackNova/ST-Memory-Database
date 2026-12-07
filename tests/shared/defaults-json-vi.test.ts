@@ -74,16 +74,15 @@ describe('默认提示词越南语化', () => {
 
   it('填表主段历史依次保留：现行越南语默认、首轮越南语化默认（中文标签）、中文旧默认', () => {
     for (const history of [TABLE_FILL_MAIN_PROMPT_HISTORY_ACU.native, TABLE_FILL_MAIN_PROMPT_HISTORY_ACU.sql]) {
-      const generation = history.length / 3;
-      expect(Number.isInteger(generation)).toBe(true);
+      // Danh sách đã khử trùng nên số bản mỗi đời không cố định; kiểm tra tính khép kín thay vì vị trí.
       expect(new Set(history).size).toBe(history.length);
-      for (let index = 0; index < generation; index += 1) {
-        const [current, firstPass, zh] = [history[index], history[generation + index], history[2 * generation + index]];
-        expect(current).toBe(localizeDefaultText_ACU(zh));
-        expect(firstPass).toBe(localizeDefaultTextKeepingZhIdentifiers_ACU(zh));
-        expect(HAN_ACU.test(current)).toBe(false);
-        expect(firstPass).toContain('<当前表格数据>');
+      expect(HAN_ACU.test(history[0])).toBe(false);
+      for (const entry of history) {
+        expect(history).toContain(localizeDefaultText_ACU(entry));
+        expect(history).toContain(localizeDefaultTextKeepingZhIdentifiers_ACU(entry));
       }
+      expect(history.some(entry => HAN_ACU.test(entry) && !entry.includes('<当前表格数据>'))).toBe(false);
+      expect(history.some(entry => entry.includes('<当前表格数据>'))).toBe(true);
     }
   });
 });

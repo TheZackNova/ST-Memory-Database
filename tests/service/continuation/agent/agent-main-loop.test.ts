@@ -643,7 +643,7 @@ describe('主 Agent read/search 工具批次', () => {
     expect(toolMessages[0].readKey).toBe('$HOOKS_LEDGER');
     expect(toolMessages[0].text).toContain('Sổ phục bút');
     expect(toolMessages[1].text).toContain('不再重注');
-    expect(toolMessages.every(message => !message.text.includes('最新快照'))).toBe(true);
+    expect(toolMessages.every(message => !message.text.includes('Snapshot mới nhất'))).toBe(true);
     // 第二次迭代读到第一次的调阅内容。
     expect(h.mainCalls[1].some(message => message.content.includes('Sổ phục bút'))).toBe(true);
   });
@@ -1220,11 +1220,14 @@ describe('open_round 固定结构工作流', () => {
     expect(isAgentSessionRunning_ACU()).toBe(false);
   });
 
-  it('总纲和阶段大纲都缺失时，open_round 先自动立总纲、再准备大纲并交付指令', async () => {
+  it('总纲和阶段大纲都缺失时，主 Agent 先委派总纲维护，再 open_round 准备大纲并交付指令', async () => {
     const h = harness_ACU({
       snapshot: buildEmptyAgentModuleSnapshot_ACU(),
       context: preOutlineContext_ACU,
-      mainReplies: ['{"action":"open_round","focus":"接住守门人的回避"}'],
+      mainReplies: [
+        '{"action":"delegate","delegations":[{"agentName":"arc-architect","prompt":"按当前剧情建立故事总纲","reads":["$STORY_ARC"]}]}',
+        '{"action":"open_round","focus":"接住守门人的回避"}',
+      ],
       subReplies: [arcReply_ACU, maintainerReply_ACU, plannerReply_ACU, '{"summary":"本轮无节拍操作","recommendation":"no_change"}', composerReply_ACU],
       applyOutline: () => ({ op: 'create', requiresReview: false, stopped: null, summary: '已创建首个阶段大纲' }),
     });
@@ -1234,10 +1237,45 @@ describe('open_round 固定结构工作流', () => {
     const result = await h.planner.plan(h.request);
 
     expect(result.instruction).toBe('按阶段大纲先观察守门人的回避。');
+    expect(h.mainCalls).toHaveLength(2);
     expect(h.outlineCalls).toEqual(['Quy trình cố định chuẩn bị dàn ý giai đoạn theo tập active hiện tại. Tiêu điểm: 接住守门人的回避']);
     expect(h.presetRoles).toEqual(['main', 'arcArchitect', 'maintainer', 'mainlinePlanner', 'beatPlanner', 'instructionComposer']);
     expect(h.written.some(write => write.snapshot.storyArc.some(item => item.id === 'VOL-01'))).toBe(true);
     expect(h.subCalls).toHaveLength(5);
+  });
+
+  it('总纲缺口时把 open_round 交回主 Agent 修复，不由固定工作流重复维护', async () => {
+    const h = harness_ACU({
+      snapshot: (() => {
+        const snapshot = buildEmptyAgentModuleSnapshot_ACU();
+        snapshot.storyArc = [{
+          id: 'ARC-STORY', scope: 'story', title: '禁区真相', direction: '主角查明禁区吞人的真相',
+          escalation: '从个人求生抬到与守门人体系对抗', withheld: '守门人是主角失踪的兄长', status: 'active',
+          stageNumbers: [], completionStageNumber: null, completionState: '', continuationRationale: '', retired: false, retiredReason: '',
+        }];
+        snapshot.revisions.storyArc = 1;
+        return snapshot;
+      })(),
+      context: preOutlineContext_ACU,
+      mainReplies: [
+        '{"action":"open_round","focus":"接住守门人的回避"}',
+        '{"action":"delegate","delegations":[{"agentName":"arc-architect","prompt":"按楼层 4-6 补齐活动卷并登记阶段进度","reads":["$STORY_ARC"]}]}',
+        '{"action":"open_round","focus":"接住守门人的回避"}',
+      ],
+      subReplies: [arcReply_ACU, maintainerReply_ACU, plannerReply_ACU, '{"summary":"本轮无节拍操作","recommendation":"no_change"}', composerReply_ACU],
+      applyOutline: () => ({ op: 'create', requiresReview: false, stopped: null, summary: '已创建首个阶段大纲' }),
+    });
+    const original = h.request.applyOutline!;
+    h.request.applyOutline = async instruction => { const result = await original(instruction); h.setContext(execution_ACU); return result; };
+
+    const result = await h.planner.plan(h.request);
+
+    expect(result.instruction).toBe('按阶段大纲先观察守门人的回避。');
+    expect(h.mainCalls).toHaveLength(3);
+    expect(h.outlineCalls).toEqual(['Quy trình cố định chuẩn bị dàn ý giai đoạn theo tập active hiện tại. Tiêu điểm: 接住守门人的回避']);
+    expect(h.presetRoles).toEqual(['main', 'arcArchitect', 'maintainer', 'mainlinePlanner', 'beatPlanner', 'instructionComposer']);
+    expect(h.subCalls).toHaveLength(5);
+    expect(readAgentSessionLog_ACU().some(entry => entry.title.includes('固定工作流维护故事总纲'))).toBe(false);
   });
 
   it('交付只追加权威状态回执、更新非门禁轮次标签，并停止当前主循环', async () => {
@@ -1439,12 +1477,13 @@ describe('派工与写集落盘', () => {
     } finally { _set_SillyTavern_API_ACU(null as any); }
   });
 
-  it('模型等待期间第三方改写同一目标楼正文不影响派工提交与继续运行', async () => {
+  it.each(['新的正文版本', ''])('模型等待期间第三方重建同楼层正文为 %j 后仍提交，后续读取保持启动正文', async newBody => {
     const { _set_SillyTavern_API_ACU } = await import('../../../../src/shared/host-api');
     const { AGENT_MODULE_FIELD_ACU } = await import('../../../../src/service/continuation/agent/agent-model');
     const saveChat = vi.fn().mockResolvedValue(undefined);
     let lastChat: any[] = [];
     let calls = 0;
+    let startingBody = '';
     const h = harness_ACU({
       nativeTools: true,
       mainReplies: [
@@ -1455,8 +1494,9 @@ describe('派工与写集落盘', () => {
         lastChat = chat;
         _set_SillyTavern_API_ACU({ chat, saveChat } as any);
         if (calls++ === 0) {
-          chat[3].mes = '新的正文版本';
-          return nativeToolTurn_ACU('write_sql', { sql: "INSERT INTO hooks (id, summary, status, importance, planted_index, planned_payoff, expected_revision) VALUES ('H1', '剧情线索', 'planted', 'mid', 1, '后续回收', 0)" }, 'call-floor-content');
+          startingBody = chat[3].mes;
+          chat[3] = { ...chat[3], mes: newBody };
+          return nativeToolTurn_ACU('write_sql', { sql: "INSERT INTO hooks (id, summary, status, importance, planted_index, planned_payoff, expected_revision) VALUES ('H1', '剧情线索', 'planted', 'mid', 3, '后续回收', 0)" }, 'call-floor-content');
         }
         return JSON.stringify({ summary: '结束结算', delta: {} });
       },
@@ -1468,9 +1508,11 @@ describe('派工与写集落盘', () => {
       expect(readAgentModuleSnapshot_ACU(lastChat).hooks).toEqual(expect.arrayContaining([
         expect.objectContaining({ id: 'H1', summary: '剧情线索' }),
       ]));
-      expect(lastChat[3].mes).toBe('新的正文版本');
+      expect(lastChat[3].mes).toBe(newBody);
       expect(h.subCalls.length).toBeGreaterThan(1);
       expect(h.mainCalls.length).toBeGreaterThan(1);
+      expect(h.subCalls[1].map(message => message.content).join('\n')).toContain(startingBody);
+      expect(h.subCalls[1].map(message => message.content).join('\n')).not.toContain('新的正文版本');
       expect(readAgentSessionLog_ACU().some(entry => entry.title === 'Tác vụ ghi đã hết hiệu lực')).toBe(false);
     } finally { _set_SillyTavern_API_ACU(null as any); }
   });

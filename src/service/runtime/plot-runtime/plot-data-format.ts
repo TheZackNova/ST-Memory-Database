@@ -5,9 +5,12 @@
  */
 import { logDebug_ACU, logError_ACU, logWarn_ACU } from '../../../shared/utils';
 import { getCharLorebooks_ACU } from '../../../data/gateways/character-gateway';
-import { getLorebookEntries_ACU } from '../../../data/gateways/worldbook-gateway';
+import { createStrictLorebookReadError_ACU, getLorebookEntriesStrict_ACU } from '../../worldbook/pipeline';
+import { createPlotWorldbookReadContext_ACU, type PlotWorldbookReadContext_ACU } from './plot-worldbook-read-context';
 import { getIsolationPrefix_ACU } from '../../worldbook/injection-engine';
-import { INDEX_CODE_COLUMN_NAME_ACU, OVERVIEW_COLUMN_NAME_ACU, SUMMARY_INDEX_ENTRY_COMMENTS_ACU, endsWithSummaryIndexEntryComment_ACU, isChronicleSheetName_ACU, isIndexCodeColumnName_ACU, isOutlineSheetName_ACU, isOverviewColumnName_ACU, isSummarySheetName_ACU } from '../../../shared/builtin-names.js';
+import { INDEX_CODE_COLUMN_NAME_ACU, OVERVIEW_COLUMN_NAME_ACU, SUMMARY_INDEX_ENTRY_COMMENTS_ACU, endsWithSummaryIndexEntryComment_ACU, isChronicleSheetName_ACU, isIndexCodeColumnName_ACU, isOutlineSheetName_ACU, isOverviewColumnName_ACU, isSummarySheetName_ACU, isTimeSpanColumnName_ACU, TIME_SPAN_COLUMN_NAMES_ACU } from '../../../shared/builtin-names.js';
+
+const TIME_SPAN_COLUMN_NAME_ACU = TIME_SPAN_COLUMN_NAMES_ACU[0];
 
   export function formatTableDataForLLM_ACU(jsonData: any) {
     if (!jsonData || typeof jsonData !== 'object' || Object.keys(jsonData).length === 0) {
@@ -47,49 +50,80 @@ import { INDEX_CODE_COLUMN_NAME_ACU, OVERVIEW_COLUMN_NAME_ACU, SUMMARY_INDEX_ENT
     return output;
   }
 
-  /** 从世界书获取"纪要索引"条目内容（用于$5优先替换） */
-  export async function getSummaryIndexContentForPlot_ACU(plotSettings: any) {
-    try {
-      const plotCfg = plotSettings?.plotWorldbookConfig;
-      const worldbookSource = plotCfg?.source || 'character';
-      let bookNames: string[] = [];
-      
-      if (worldbookSource === 'manual' && Array.isArray(plotCfg?.manualSelection) && plotCfg.manualSelection.length) {
-        bookNames = plotCfg.manualSelection;
-      } else {
-        try {
-          const charLorebooks = await getCharLorebooks_ACU({ type: 'all' });
-          if (charLorebooks.primary) bookNames.push(charLorebooks.primary);
-          if (charLorebooks.secondary) bookNames.push(charLorebooks.secondary);
-          if (Array.isArray(charLorebooks.additional)) bookNames.push(...charLorebooks.additional);
-        } catch (e) {
-          return null;
+  /**
+   * 剥离最外层完整包裹的 `<已发生的事件概览>...</已发生的事件概览>` 外壳（兼容多层嵌套），
+   * 避免 `$5` 注入到提示词模板的 `<已发生的事件概览>\n$5\n</已发生的事件概览>` 时出现双重外壳。
+   * 若外壳前后存在其他正文、标签未闭合或包含多个并列块，则保留原文。
+   */
+  export function unwrapEventOverviewShell_ACU(content: string): string {
+    const raw = String(content ?? '');
+    let current = raw;
+    const openTagRegex = /^<已发生的事件概览(?:\s[^>]*)?>/i;
+    const tagRegex = /<(\/?)\s*已发生的事件概览(?:\s[^>]*)?>/gi;
+    for (let pass = 0; pass < 10; pass += 1) {
+      const trimmed = current.trim();
+      const openMatch = openTagRegex.exec(trimmed);
+      if (!openMatch) break;
+      let depth = 0;
+      let closingStart = -1;
+      let closingEnd = -1;
+      tagRegex.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = tagRegex.exec(trimmed)) !== null) {
+        const isClose = match[1] === '/';
+        depth += isClose ? -1 : 1;
+        if (depth === 0) {
+          closingStart = match.index;
+          closingEnd = match.index + match[0].length;
+          break;
         }
       }
-      bookNames = [...new Set(bookNames.map((name: any) => String(name || '').trim()).filter(Boolean))];
-      
-      const isoPrefix = getIsolationPrefix_ACU();
-      const targetComments = SUMMARY_INDEX_ENTRY_COMMENTS_ACU.map(base => isoPrefix + base);
-      
+      if (closingEnd !== trimmed.length || closingStart < openMatch[0].length) break;
+      current = trimmed.slice(openMatch[0].length, closingStart).trim();
+    }
+    return current;
+  }
+
+  /** 从世界书获取"纪要索引"条目内容（用于$5优先替换） */
+  export async function getSummaryIndexContentForPlot_ACU(plotSettings: any, readContext?: PlotWorldbookReadContext_ACU) {
+    if (!plotSettings) return null;
+    const context = readContext ?? createPlotWorldbookReadContext_ACU({
+      resolveCharacterLorebookNames: async () => {
+        const binding = await getCharLorebooks_ACU({ type: 'all' });
+        return [binding?.primary, binding?.secondary, ...(binding?.additional || [])]
+          .filter((name): name is string => typeof name === 'string' && !!name.trim());
+      },
+    });
+    try {
+      const plotCfg = plotSettings?.plotWorldbookConfig;
+      const worldbookSource = plotCfg?.source || plotSettings.worldbookSource || 'character';
+      const candidates = worldbookSource === 'manual'
+        ? (plotCfg?.manualSelection ?? plotSettings.selectedWorldbooks ?? [])
+        : await context.characterLorebookNamesPromise;
+      const bookNames = [...new Set<string>((Array.isArray(candidates) ? candidates : [])
+        .filter((name): name is string => typeof name === 'string' && !!name.trim()))];
+      const result = await getLorebookEntriesStrict_ACU(bookNames, {
+        source: 'plot_runtime',
+        validationPolicy: worldbookSource === 'manual' ? 'validate_list' : 'trusted_direct',
+        runId: context.runId,
+        context,
+      });
+      if (result.status !== 'success') throw createStrictLorebookReadError_ACU(result);
+      const baseComment = 'TavernDB-ACU-CustomExport-纪要索引';
+      const targetComment = getIsolationPrefix_ACU() + baseComment;
       for (const bookName of bookNames) {
-        try {
-          const entries = await getLorebookEntries_ACU(bookName);
-          const indexEntry = entries?.find((entry: any) => {
+          const indexEntry = result.entriesByBook[bookName]?.find((entry: any) => {
             const comment = String(entry?.comment || '').trim();
-            return targetComments.includes(comment) || endsWithSummaryIndexEntryComment_ACU(comment);
+            return comment === targetComment || comment.endsWith(baseComment);
           });
           if (indexEntry?.content) {
             logDebug_ACU('[剧情推进] $5 从世界书纪要索引条目获取成功' + (indexEntry.enabled ? '' : '(条目已禁用)'));
-            return indexEntry.content;
+            return unwrapEventOverviewShell_ACU(indexEntry.content);
           }
-        } catch (e) {
-          continue;
-        }
       }
       return null;
-    } catch (error) {
-      logError_ACU('[剧情推进] 获取纪要索引条目失败:', error);
-      return null;
+    } finally {
+      if (!readContext) context.dispose();
     }
   }
 
@@ -145,12 +179,12 @@ import { INDEX_CODE_COLUMN_NAME_ACU, OVERVIEW_COLUMN_NAME_ACU, SUMMARY_INDEX_ENT
         const name = String(s.name || '').trim();
         return isChronicleSheetName_ACU(name) || isSummarySheetName_ACU(name);
       });
-      
+
       if (!summaryTable) {
         logDebug_ACU('[剧情推进] formatSummaryIndexForPlot_ACU: 未找到纪要表，可用表格:', sheets.map(s => s.name));
         return { success: false, content: 'Chỉ mục kỷ yếu: không tìm thấy bảng kỷ yếu.' };
       }
-      
+
       if (!Array.isArray(summaryTable.content) || summaryTable.content.length <= 1) {
         logDebug_ACU('[剧情推进] formatSummaryIndexForPlot_ACU: 纪要表为空，content长度:', summaryTable.content?.length);
         return { success: false, content: 'Chỉ mục kỷ yếu: bảng kỷ yếu trống.' };
@@ -158,19 +192,30 @@ import { INDEX_CODE_COLUMN_NAME_ACU, OVERVIEW_COLUMN_NAME_ACU, SUMMARY_INDEX_ENT
 
       const headerRow = Array.isArray(summaryTable.content[0]) ? summaryTable.content[0] : [];
       logDebug_ACU('[剧情推进] formatSummaryIndexForPlot_ACU: 纪要表表头:', JSON.stringify(headerRow));
-      
+
       const summaryColIdx = headerRow.findIndex((h: any) => {
-        return isOverviewColumnName_ACU(h);
+        const name = String(h ?? '').trim();
+        return isOverviewColumnName_ACU(name) || name.toLowerCase() === 'summary';
       });
-      const indexColIdx = headerRow.findIndex((h: any) => isIndexCodeColumnName_ACU(h));
-      
+      const indexColIdx = headerRow.findIndex((h: any) => {
+        const name = String(h ?? '').trim();
+        return isIndexCodeColumnName_ACU(name) || name.toLowerCase() === 'code_index';
+      });
+      const timeSpanColIdx = headerRow.findIndex((h: any) => {
+        const name = String(h ?? '').trim();
+        const lower = name.toLowerCase();
+        return isTimeSpanColumnName_ACU(name) || lower === 'time_span' || lower === 'timespan';
+      });
+
       if (summaryColIdx === -1 || indexColIdx === -1) {
         logWarn_ACU('[剧情推进] formatSummaryIndexForPlot_ACU: 未找到概要列或编码索引列，概要列索引=', summaryColIdx, ', 编码索引列索引=', indexColIdx);
         return { success: false, content: `Chỉ mục kỷ yếu: không tìm thấy cột ${OVERVIEW_COLUMN_NAME_ACU} hoặc cột ${INDEX_CODE_COLUMN_NAME_ACU}.` };
       }
 
       let out = `## Bảng: Chỉ mục kỷ yếu\n`;
-      out += `Columns: ${OVERVIEW_COLUMN_NAME_ACU}, ${INDEX_CODE_COLUMN_NAME_ACU}\n`;
+      out += timeSpanColIdx !== -1
+        ? `Columns: ${TIME_SPAN_COLUMN_NAME_ACU}, ${OVERVIEW_COLUMN_NAME_ACU}, ${INDEX_CODE_COLUMN_NAME_ACU}\n`
+        : `Columns: ${OVERVIEW_COLUMN_NAME_ACU}, ${INDEX_CODE_COLUMN_NAME_ACU}\n`;
 
       const rows = summaryTable.content.slice(1).filter((r: any) => Array.isArray(r));
       if (rows.length === 0) {
@@ -181,7 +226,12 @@ import { INDEX_CODE_COLUMN_NAME_ACU, OVERVIEW_COLUMN_NAME_ACU, SUMMARY_INDEX_ENT
       rows.forEach((row: any, idx: number) => {
         const summary = row[summaryColIdx] ? String(row[summaryColIdx]).trim() : '';
         const indexCode = row[indexColIdx] ? String(row[indexColIdx]).trim() : '';
-        if (summary || indexCode) {
+        const timeSpan = timeSpanColIdx !== -1 && row[timeSpanColIdx] ? String(row[timeSpanColIdx]).trim() : '';
+        if (timeSpanColIdx !== -1) {
+          if (timeSpan || summary || indexCode) {
+            out += `- [${idx}] ${TIME_SPAN_COLUMN_NAME_ACU}: ${timeSpan} | ${OVERVIEW_COLUMN_NAME_ACU}: ${summary} | ${INDEX_CODE_COLUMN_NAME_ACU}: ${indexCode}\n`;
+          }
+        } else if (summary || indexCode) {
           out += `- [${idx}] ${OVERVIEW_COLUMN_NAME_ACU}: ${summary} | ${INDEX_CODE_COLUMN_NAME_ACU}: ${indexCode}\n`;
         }
       });

@@ -132,7 +132,7 @@ async function openTierDialog(): Promise<void> {
   if (selected === 'high') {
     const confirmed = await dialogStore.confirm({
       title: 'Chuẩn bị bật chế độ nâng cao',
-      message: 'Chế độ cao cấp sẽ hiển thị các lối vào như bảng điều khiển SQL và tùy chọn nhà phát triển. Việc hiển thị này không tự động thực hiện thao tác nguy hiểm.',
+      message: 'Chế độ cao cấp sẽ hiện lối vào Bảng điều khiển SQL và tùy chọn nhà phát triển, chỉ hiện lối vào, không tự chạy thao tác nguy hiểm.',
       confirmLabel: 'Tiếp tục',
       confirmVariant: 'danger',
       confirmCountdownSeconds: 2,

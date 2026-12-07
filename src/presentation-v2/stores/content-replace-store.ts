@@ -596,14 +596,16 @@ export const useContentReplaceStore = defineStore('acu-v2-content-replace', {
         if (result?.success) {
           clearMessageAndToast(this, 'success', 'Thử nghiệm thay thế nội dung hoàn tất.', { muteable: false });
         } else {
-          setMessage(this, 'error', 'Lần thử nghiệm thay thế nội dung trước thất bại, vui lòng kiểm tra cấu hình hoặc xem nhật ký chạy.');
-          useToastStore().error(`Thử nghiệm thay thế nội dung thất bại: ${result?.error || 'Lỗi không xác định'}`, { muteable: false });
+          const reason = result?.error || 'Lỗi không xác định';
+          setMessage(this, 'error', `Thử thay thế nội dung thất bại: ${reason}`);
+          useToastStore().error(`Thử thay thế nội dung thất bại: ${reason}`, { muteable: false });
         }
       } catch (e: any) {
         logError_ACU('[ACU-V2] content replace test failed', e);
-        this.testOutput = `Lỗi khi tối ưu: ${e?.message || 'Lỗi không xác định'}`;
-        setMessage(this, 'error', 'Lần thử nghiệm thay thế nội dung trước thất bại, vui lòng kiểm tra cấu hình hoặc xem nhật ký chạy.');
-        useToastStore().error(`Thử nghiệm thay thế nội dung thất bại: ${e?.message || 'Lỗi không xác định'}`, { muteable: false });
+        const reason = e?.message || 'Lỗi không xác định';
+        this.testOutput = `Tối ưu bị lỗi: ${reason}`;
+        setMessage(this, 'error', `Thử thay thế nội dung thất bại: ${reason}`);
+        useToastStore().error(`Thử thay thế nội dung thất bại: ${reason}`, { muteable: false });
       } finally {
         this.busyAction = '';
       }
@@ -635,8 +637,9 @@ export const useContentReplaceStore = defineStore('acu-v2-content-replace', {
         clearMessageAndToast(this, 'success', `Đã tối ưu lại và thay thế ${result.optimizations.length} chỗ nội dung.`, { muteable: false });
       } catch (e: any) {
         logError_ACU('[ACU-V2] reoptimize latest failed', e);
-        setMessage(this, 'error', 'Lần tối ưu lại trước thất bại, vui lòng kiểm tra cấu hình hoặc xem nhật ký chạy.');
-        useToastStore().error(`Tối ưu lại thất bại: ${e?.message || 'Lỗi không xác định'}`, { muteable: false });
+        const reason = e?.message || 'Lỗi không xác định';
+        setMessage(this, 'error', `Tối ưu lại thất bại: ${reason}`);
+        useToastStore().error(`Tối ưu lại thất bại: ${reason}`, { muteable: false });
       } finally {
         this.busyAction = '';
       }

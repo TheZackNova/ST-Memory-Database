@@ -1,3 +1,5 @@
+import { captureTakeoverLease_ACU, isTakeoverEnabled_ACU } from '../../shared/takeover-control';
+import { throwIfAborted_ACU } from '../../shared/abort-signal';
 import { createEmbeddings_ACU } from '../../data/gateways/vector-embedding-gateway';
 import { createRerankScores_ACU } from '../../data/gateways/vector-rerank-gateway';
 import { currentChatFileIdentifier_ACU, getCurrentIsolationKey_ACU } from '../runtime/state-manager';
@@ -5,12 +7,14 @@ import { readIsolatedTagData_ACU } from '../../data/repositories/chat-message-da
 import { commitVectorMetadataPatch_ACU } from './summary-vector-index-chat-commit';
 import { loadVectorIndexRegistry_ACU, readVectorIndexJsonFile_ACU } from '../../data/storage/vector-index-st-files-storage';
 import { logDebug_ACU, logError_ACU, logWarn_ACU } from '../../shared/utils';
+import { stripThinkingAndUiBlocks_ACU, stripThinkingBlocks_ACU } from '../../shared/text-thinking-utils';
 import { normalizeSummaryVectorIndexScope_ACU, normalizeSummaryVectorIsolationKey_ACU } from '../../shared/summary-vector-index-scope';
 import { getChatArray_ACU } from '../../data/gateways/chat-gateway';
-import { callAIWithPreset_ACU } from '../ai/api-call';
+import { callAIWithPreset_ACU, isApiPresetUnresolvedError_ACU } from '../ai/api-call';
 import { getCurrentWorldbookConfig_ACU } from '../settings/settings-readers';
 import { getVectorPipelinePlanForCurrentChat_ACU, isVectorPipelineEnabledForCurrentChat_ACU } from '../fill-mode/fill-mode-gate';
 import { getInjectionTargetLorebook_ACU, getIsolationPrefix_ACU } from '../worldbook/injection-engine';
+import { applyChronicleTableBlueLights_ACU } from '../worldbook/chronicle-blue-light';
 import {
     createLorebookEntries_ACU,
     getLorebookEntries_ACU,
@@ -30,6 +34,10 @@ import {
     loadSummaryVectorMirrorManifest_ACU,
     loadSummaryVectorMirrorPack_ACU,
 } from './summary-vector-mirror-storage';
+import { mapWithBoundedConcurrency_ACU } from '../../shared/bounded-concurrency';
+
+/** 召回时并行读取镜像 pack 的上限：兼顾手机网络往返与瞬时内存/服务端压力。 */
+const SUMMARY_VECTOR_MIRROR_PACK_READ_CONCURRENCY_ACU = 4;
 import { buildCurrentSummaryVectorEmbeddingIdentity_ACU } from './summary-vector-mirror-writer';
 import {
     logSummaryVectorIndexIdentityEvent_ACU,
@@ -134,7 +142,9 @@ function buildRecentContext_ACU(pairCount: number): string {
     return chat.slice(Math.max(0, chat.length - limit))
         .map((message: any) => {
             const role = message?.is_user ? 'Người dùng' : 'AI';
-            const text = normalizeText_ACU(message?.mes).replace(/<[^>]+>/g, '').trim();
+            const text = stripThinkingAndUiBlocks_ACU(normalizeText_ACU(message?.mes))
+                .replace(/<[^>]+>/g, '')
+                .trim();
             return text ? `${role}: ${text}` : '';
         })
         .filter(Boolean)
@@ -154,29 +164,43 @@ function renderKeywordPromptMessages_ACU(segments: any[], variables: { recentCon
         .filter((segment) => segment.content);
 }
 
-function extractTaggedContent_ACU(text: string, tagName: string): string {
-    const source = String(text || '');
-    const pattern = new RegExp(`<${tagName}[^>]*>([\\s\\S]*?)<\\/${tagName}>`, 'i');
-    const match = source.match(pattern);
-    return match ? String(match[1] || '').trim() : '';
+function extractLastKeywordsBlock_ACU(strippedText: string): string {
+    const closedPattern = /<keywords(?:\s[^>]*)?>([\s\S]*?)<\/\s*keywords\s*>/gi;
+    let foundClosed = false;
+    let lastClosedContent = '';
+    let match: RegExpExecArray | null;
+    while ((match = closedPattern.exec(strippedText)) !== null) {
+        const openEnd = match[0].indexOf('>');
+        if (openEnd > 0 && /\/\s*>$/.test(match[0].slice(0, openEnd + 1))) continue;
+        foundClosed = true;
+        lastClosedContent = String(match[1] || '').trim();
+    }
+    if (foundClosed) return lastClosedContent;
+
+    // 截断容错：缺闭合 </keywords> 时，取最后一个开标签之后的文本
+    const openPattern = /<keywords(?:\s[^>]*)?>/gi;
+    let lastOpenEnd = -1;
+    while ((match = openPattern.exec(strippedText)) !== null) {
+        if (/\/\s*>$/.test(match[0])) continue;
+        lastOpenEnd = match.index + match[0].length;
+    }
+    if (lastOpenEnd >= 0) {
+        return strippedText.slice(lastOpenEnd).trim();
+    }
+    return '';
 }
 
-function stripThinkingBlocks_ACU(text: string): string {
-    return String(text || '')
-        .replace(/<thinking[^>]*>[\s\S]*?<\/thinking>/gi, '')
-        .replace(/<thought[^>]*>[\s\S]*?<\/thought>/gi, '')
-        .replace(/<\/?(?:thinking|thought)[^>]*>/gi, '')
-        .trim();
-}
-
-function parseKeywords_ACU(text: string): string[] {
-    const normalized = normalizeText_ACU(text);
-    // 优先：从 <keywords> 标签提取
-    let keywordContent = extractTaggedContent_ACU(normalized, 'keywords');
-    // 回退：从 "关键词：" 前缀提取（兼容不遵循 XML 标签的 AI 输出）
+export function parseKeywords_ACU(text: string): string[] {
+    const stripped = stripThinkingBlocks_ACU(normalizeText_ACU(text));
+    if (!stripped) {
+        logWarn_ACU('[交火模式纪要索引] AI 回复剥离思考块后为空，跳过关键词提取。');
+        return [];
+    }
+    // 优先：先剥离思考块后，从最后一个 <keywords> 标签提取（支持属性/空白与截断容错）
+    let keywordContent = extractLastKeywordsBlock_ACU(stripped);
+    // 回退：从单行 "关键词：" 前缀提取（不贪婪吞到文末）
     if (!keywordContent) {
-        const stripped = stripThinkingBlocks_ACU(normalized);
-        const fallbackMatch = stripped.match(/(?:关键词|từ khóa)[：:]\s*([\s\S]+?)$/i);
+        const fallbackMatch = stripped.match(/(?:关键词|từ khóa)[：:]\s*([^\r\n]+)/i);
         if (fallbackMatch) {
             keywordContent = fallbackMatch[1].trim();
             logDebug_ACU('[交火模式纪要索引] AI 未使用 <keywords> 标签，已从"关键词："前缀回退提取。');
@@ -186,15 +210,15 @@ function parseKeywords_ACU(text: string): string[] {
         logWarn_ACU('[交火模式纪要索引] AI 回复中未找到 <keywords> 标签或"关键词："前缀，跳过关键词提取。');
         return [];
     }
-    return Array.from(new Set(keywordContent
+    const cleanedItems = keywordContent
         .replace(/<[^>]+>/g, '')
         .split(/[，,、\n;；|]/g)
         .map((item) => item.replace(/^[-*\d.、\s]+/, '').trim())
-        .filter((item) => item.length > 0)
-        .slice(0, 24)));
+        .filter((item) => item.length > 0);
+    return Array.from(new Set(cleanedItems)).slice(0, 24);
 }
 
-async function generateKeywords_ACU(config: any, userInput: string): Promise<string[]> {
+async function generateKeywords_ACU(config: any, userInput: string, signal?: AbortSignal): Promise<string[]> {
     // 用户可关闭关键词 AI：query 只用输入本身，省一次 LLM 往返。缺省（老配置无字段）视为开启。
     if (config.keywordGenerationEnabled === false) return [];
     const recentContext = buildRecentContext_ACU(config.keywordContextPairCount || 1);
@@ -203,10 +227,15 @@ async function generateKeywords_ACU(config: any, userInput: string): Promise<str
     const attempts = Math.max(1, Number(config.keywordGenerationMaxAttempts) || 1);
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
         try {
-            const response = await callAIWithPreset_ACU(messages, config.keywordApiPreset || '');
+            const response = await callAIWithPreset_ACU(messages, config.keywordApiPreset || '', undefined, signal);
             const keywords = parseKeywords_ACU(response || '');
             if (keywords.length > 0) return keywords;
         } catch (error) {
+            throwIfAborted_ACU(signal);
+            if (isApiPresetUnresolvedError_ACU(error)) {
+                logError_ACU(`[交火模式纪要索引] 关键词生成预设不可用：`, error);
+                break;
+            }
             logWarn_ACU(`[交火模式纪要索引] 关键词生成失败 ${attempt}/${attempts}:`, error);
         }
     }
@@ -294,6 +323,7 @@ async function rerankCandidates_ACU(
     candidates: RankedSummaryCandidate_ACU[],
     live: LiveSummaryVectorRows_ACU | null,
     signal?: AbortSignal,
+    rerankRequired = false,
 ): Promise<SummaryRerankOutcome_ACU> {
     const endpoint = normalizeText_ACU(config.rerankEndpoint);
     const model = normalizeText_ACU(config.rerankModel);
@@ -306,6 +336,10 @@ async function rerankCandidates_ACU(
         logDebug_ACU(`[交火模式纪要索引] 候选行 ${rowCandidates.length} ≤ topK ${topK}，跳过 rerank。`);
         return { candidates: rowCandidates, status: 'skipped_within_topk', documentCount: 0 };
     }
+    const modeTag = rerankRequired ? '[向量表格]' : '[交火模式纪要索引]';
+    const impactNote = rerankRequired
+        ? 'Chế độ bảng vector cần Rerank sắp xếp lại; lượt truy hồi này đã dừng và rút các mục kỷ yếu, sẽ không quay lui'
+        : 'Lượt này quay lui sang sắp xếp bằng Embedding';
     try {
         const documents = rowCandidates.map((candidate) => buildRerankDocument_ACU(candidate, live));
         const results = await createRerankScores_ACU({
@@ -323,7 +357,7 @@ async function rerankCandidates_ACU(
             if (item.index >= 0 && item.index < rowCandidates.length) byIndex.set(item.index, item.relevanceScore);
         });
         if (byIndex.size === 0) {
-            logError_ACU(`[交火模式纪要索引] Rerank 响应没有任何可用的评分（endpoint=${endpoint}, model=${model}），本轮回退到 Embedding 排序。请检查服务商返回格式是否为 results[].index / relevance_score。`);
+            logError_ACU(`${modeTag} Rerank 响应没有任何可用的评分（endpoint=${endpoint}, model=${model}），${impactNote}。请检查服务商返回格式是否为 results[].index / relevance_score。`);
             return { candidates: rowCandidates, status: 'empty_response', error: 'Phản hồi rerank không có điểm dùng được', documentCount: documents.length };
         }
         return {
@@ -334,9 +368,9 @@ async function rerankCandidates_ACU(
                 .sort((left, right) => (right.rerankScore ?? right.score) - (left.rerankScore ?? left.score)),
         };
     } catch (error) {
-        signal?.throwIfAborted();
+        throwIfAborted_ACU(signal);
         const message = error instanceof Error ? error.message : String(error);
-        logError_ACU(`[交火模式纪要索引] Rerank 调用失败（endpoint=${endpoint}, model=${model}），本轮回退到 Embedding 排序：${message}`);
+        logError_ACU(`${modeTag} Rerank 调用失败（endpoint=${endpoint}, model=${model}），${impactNote}：${message}`);
         return { candidates: rowCandidates, status: 'failed', error: message };
     }
 }
@@ -533,42 +567,14 @@ async function applyVectorTableBlueLights_ACU(
     selectedRows: ChatSummaryVectorIndexRow_ACU[],
     options: { all?: boolean; assertActive?: () => void; onVectorTableEntriesApplied?: SummaryVectorIndexRuntimeOptions_ACU['onVectorTableEntriesApplied'] } = {},
 ): Promise<number> {
-    options.assertActive?.();
-    if (!isWorldbookApiAvailable_ACU()) return 0;
-    const targetLorebook = await getInjectionTargetLorebook_ACU();
-    options.assertActive?.();
-    if (!targetLorebook) return 0;
-    const summary = findSummaryTable_ACU();
-    const exportConfig = summary?.table?.exportConfig || {};
-    const restoreType = exportConfig.entryType === 'constant' ? 'constant' : 'keyword';
-    const entryName = normalizeText_ACU(exportConfig.entryName || summary?.table?.name || CHRONICLE_ENTRY_NAME_ACU);
-    const rowPrefix = [getIsolationPrefix_ACU(), 'TavernDB-ACU-CustomExport-', entryName, '-'].join('');
-    const isChronicleRowComment = (comment: string): boolean =>
-        comment.startsWith(rowPrefix) && /^\d+$/.test(comment.slice(rowPrefix.length));
-    const selectedCodes = new Set(
-        (Array.isArray(selectedRows) ? selectedRows : [])
-            .map((row) => normalizeText_ACU(row?.indexCode))
-            .filter(Boolean),
-    );
-    const entries = await getLorebookEntries_ACU(targetLorebook);
-    options.assertActive?.();
-    const updates: Array<{ uid: any; type: string }> = [];
-    const applied: Array<{ uid: unknown; type: string }> = [];
-    let blueLightCount = 0;
-    for (const entry of Array.isArray(entries) ? entries : []) {
-        if (entry?.uid == null || !isChronicleRowComment(String(entry?.comment || ''))) continue;
-        const keys = Array.isArray(entry.keys) ? entry.keys.map((key: any) => normalizeText_ACU(key)) : [];
-        const selected = options.all === true || keys.some((key: string) => selectedCodes.has(key));
-        if (selected) blueLightCount += 1;
-        const nextType = selected ? 'constant' : restoreType;
-        applied.push({ uid: entry.uid, type: nextType });
-        if (entry.type !== nextType) updates.push({ uid: entry.uid, type: nextType });
-    }
-    options.assertActive?.();
-    if (updates.length > 0) await setLorebookEntries_ACU(targetLorebook, updates);
-    options.assertActive?.();
-    options.onVectorTableEntriesApplied?.(targetLorebook, applied);
-    return blueLightCount;
+    const selectedIndexCodes = (Array.isArray(selectedRows) ? selectedRows : [])
+        .map((row) => normalizeText_ACU(row?.indexCode))
+        .filter(Boolean);
+    return applyChronicleTableBlueLights_ACU(selectedIndexCodes, {
+        all: options.all,
+        assertActive: options.assertActive,
+        onEntriesApplied: options.onVectorTableEntriesApplied,
+    });
 }
 
 /**
@@ -672,10 +678,14 @@ async function materializeSummaryVectorMirrorHead_ACU(
     live: LiveSummaryVectorRows_ACU | null,
 ): Promise<{ rows: ChatSummaryVectorIndexRow_ACU[]; chunks: ChatSummaryVectorIndexChunk_ACU[] }> {
     const packByHash = new Map<string, Awaited<ReturnType<typeof loadSummaryVectorMirrorPack_ACU>>>();
-    for (const packRef of head.packRefs) {
-        const pack = await loadSummaryVectorMirrorPack_ACU(packRef);
+    // 有界并发读取（内容寻址 pack 另有内存缓存）；失败语义与原串行循环一致：读不到的 pack 跳过。
+    const loadedPacks = await mapWithBoundedConcurrency_ACU(
+        head.packRefs, SUMMARY_VECTOR_MIRROR_PACK_READ_CONCURRENCY_ACU, (packRef) => loadSummaryVectorMirrorPack_ACU(packRef),
+    );
+    head.packRefs.forEach((packRef, index) => {
+        const pack = loadedPacks[index];
         if (pack) packByHash.set(packRef.packHash, pack);
-    }
+    });
     const rows: ChatSummaryVectorIndexRow_ACU[] = [];
     const chunks: ChatSummaryVectorIndexChunk_ACU[] = [];
     let fallbackOrder = 0;
@@ -944,8 +954,11 @@ async function tryRealignSummaryVectorIndexPointerFromDisk_ACU(params: {
 export async function processSummaryVectorIndexBeforeGeneration_ACU(
     options: SummaryVectorIndexRuntimeOptions_ACU = {},
 ): Promise<SummaryVectorIndexRuntimeResult_ACU> {
+    if (!isTakeoverEnabled_ACU()) return { success: false, skipped: true, reason: 'takeover_paused' };
+    const takeoverLease = captureTakeoverLease_ACU(options.signal);
     const assertActive = () => {
-        options.signal?.throwIfAborted();
+        takeoverLease.assertActive();
+        throwIfAborted_ACU(options.signal);
         options.assertActive?.();
     };
     assertActive();
@@ -955,7 +968,7 @@ export async function processSummaryVectorIndexBeforeGeneration_ACU(
     const worldbookConfig = getCurrentWorldbookConfig_ACU();
     const globalEnabled = isVectorPipelineEnabledForCurrentChat_ACU();
     if (!globalEnabled) {
-        logDebug_ACU(`[交火模式纪要索引] 全局开关未启用，跳过发送前处理。worldbookProjection=${worldbookConfig.summaryVectorIndexModeEnabled === true}`);
+        logDebug_ACU('[交火模式纪要索引] 当前对话的填表模式不运行向量管线，跳过发送前处理。');
         return { success: false, skipped: true, reason: 'summary_vector_index_disabled' };
     }
     if (worldbookConfig.summaryVectorMirrorEnabled === false) {
@@ -1015,11 +1028,11 @@ export async function processSummaryVectorIndexBeforeGeneration_ACU(
     }
     const validation = validateSummaryVectorIndexConfig_ACU(config);
     if (!validation.valid) {
-        logWarn_ACU('[交火模式纪要索引] 配置无效，跳过发送前注入:', validation.errors.join('; '));
+        logError_ACU(`${isVectorTable ? '[向量表格]' : '[交火模式纪要索引]'} 配置无效，跳过发送前注入:`, validation.errors.join('; '));
         return { success: false, skipped: true, reason: 'invalid_config' };
     }
     if (vectorPlan?.rerankRequired && (!normalizeText_ACU(config.rerankEndpoint) || !normalizeText_ACU(config.rerankModel))) {
-        logWarn_ACU('[向量表格] rerank 服务未配置，本轮不执行向量召回。');
+        logError_ACU('[向量表格] rerank 服务未配置，本轮不执行向量召回。');
         return await finalizeRecall({
             success: false,
             reason: 'vector_rerank_not_configured',
@@ -1136,7 +1149,7 @@ export async function processSummaryVectorIndexBeforeGeneration_ACU(
     let queryText = '';
     let queryVector: number[] | Float32Array = [];
     try {
-        keywords = await guarded(() => generateKeywords_ACU(config, userInput));
+        keywords = await guarded(() => generateKeywords_ACU(config, userInput, options.signal));
         queryText = [userInput, keywords.join('，')].filter(Boolean).join('\n关键词：');
         const embeddings = await createEmbeddings_ACU({
             endpoint: config.embeddingEndpoint,
@@ -1148,7 +1161,7 @@ export async function processSummaryVectorIndexBeforeGeneration_ACU(
         assertActive();
         queryVector = embeddings[0]?.embedding || [];
         if (queryVector.length === 0) {
-            logWarn_ACU('[交火模式纪要索引] query embedding 返回空向量，已中止召回并恢复纪要索引概览:', userInput);
+            logError_ACU(`${isVectorTable ? '[向量表格]' : '[交火模式纪要索引]'} query embedding 返回空向量，本轮召回已终止并恢复纪要索引概览:`, userInput);
             return await finalizeRecall({
                 success: false,
                 reason: 'empty_query_embedding',
@@ -1159,7 +1172,7 @@ export async function processSummaryVectorIndexBeforeGeneration_ACU(
     } catch (error: any) {
         assertActive();
         const message = error?.message || String(error || 'Gọi embedding thất bại');
-        logWarn_ACU('[交火模式纪要索引] query embedding 失败，已中止召回并恢复纪要索引概览:', message);
+        logError_ACU(`${isVectorTable ? '[向量表格]' : '[交火模式纪要索引]'} query embedding 失败，本轮召回已终止并恢复纪要索引概览:`, message);
         return await finalizeRecall({
             success: false,
             reason: 'embedding_failed',
@@ -1226,7 +1239,14 @@ export async function processSummaryVectorIndexBeforeGeneration_ACU(
     }
 
     // Rerank 只处理较早行的候选；document 取实时纪要正文，候选行不多于 topK 时跳过。
-    const rerank = await guarded(() => rerankCandidates_ACU(config, queryText, candidates, liveRows, options.signal));
+    const rerank = await guarded(() => rerankCandidates_ACU(
+        config,
+        queryText,
+        candidates,
+        liveRows,
+        options.signal,
+        vectorPlan?.rerankRequired === true,
+    ));
     if (vectorPlan?.rerankRequired && rerank.status !== 'applied' && rerank.status !== 'skipped_within_topk') {
         return await finalizeRecall({
             success: false,

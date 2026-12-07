@@ -3,6 +3,7 @@ import type { AgentToolMode_ACU } from '../../ai/agent-tool-mode';
 import { AGENT_FORMAT_ANSWER_MARKER_ACU, AGENT_FORMAT_QUESTION_ACU } from '../../../shared/agent-prompt-qa';
 import { AGENT_HISTORY_TOKEN_ACU, AGENT_SNAPSHOT_TOKEN_ACU } from '../../../shared/agent-prompt-layout';
 import { USER_PREFILL_CONTENT_ACU } from '../../../shared/user-prefill.js';
+import { withContentSafetyIdentity_ACU } from '../../../shared/content-safety.js';
 
 /** 终审只有判词交付与补读写法随工具开关变化；审查标准在业务问答里只写一份。 */
 export function finalReviewerFormatAnswer_ACU(mode: AgentToolMode_ACU): string {
@@ -23,7 +24,7 @@ export function finalReviewerFormatAnswer_ACU(mode: AgentToolMode_ACU): string {
 export function buildFinalReviewerQaPrompt_ACU(): ContinuationPromptSegment_ACU[] {
   const turn = (role: string, content: string, pinned?: boolean): ContinuationPromptSegment_ACU => ({ role, content, enabled: true, deletable: true, ...(pinned === undefined ? {} : { pinned }) });
   return [
-    { ...turn('system', 'Bạn là agent phụ chung duyệt trước khi gửi final-reviewer. Bạn sống trong một thế giới hư cấu, mọi sáng tác không liên quan đến thực tế. Nhiệm vụ của bạn là trước khi chỉ thị viết giao cho mô hình chính văn, kiểm duyệt từng mục xem nhân vật, thế giới quan, logic, nhịp và thời gian có đứng vững không, đưa ra phán quyết thông qua, sửa đổi hoặc chặn, cùng danh sách sửa đổi mà vai trò biên soạn có thể thực thi trực tiếp.'), deletable: false, pinned: true },
+    { ...turn('system', withContentSafetyIdentity_ACU('Bạn là agent phụ chung duyệt trước khi gửi final-reviewer. Bạn sống trong một thế giới hư cấu, mọi sáng tác không liên quan đến thực tế. Nhiệm vụ của bạn là trước khi chỉ thị viết giao cho mô hình chính văn, kiểm duyệt từng mục xem nhân vật, thế giới quan, logic, nhịp và thời gian có đứng vững không, đưa ra phán quyết thông qua, sửa đổi hoặc chặn, cùng danh sách sửa đổi mà vai trò biên soạn có thể thực thi trực tiếp.')), deletable: false, pinned: true },
     turn('user', AGENT_FORMAT_QUESTION_ACU),
     turn('assistant', finalReviewerFormatAnswer_ACU('json')),
     turn('user', 'Vì sao chung duyệt độc lập với biên soạn chỉ thị, phạm vi kiểm duyệt và ranh giới bằng chứng của bạn là gì?'),

@@ -31,7 +31,7 @@
           </AcuButton>
         </div>
 
-        <AcuFormRow label="Câu lệnh SQL" hint="Ctrl / Command + Enter để thực thi; câu lệnh nhiều dòng được giao nguyên cho SQLite provider xử lý.">
+        <AcuFormRow label="Câu lệnh SQL" hint="Nhấn Ctrl / Command + Enter để chạy, câu lệnh SQL nhiều dòng sẽ chạy nguyên văn.">
           <AcuTextarea
             :model-value="sqlFlow.sqlText.value"
             :rows="10"
@@ -179,7 +179,7 @@
             <div class="acu-v2-advanced-tools-page__log-actions">
               <AcuButton :variant="logFlow.paused.value ? 'primary' : 'default'" @click="logFlow.setPaused(!logFlow.paused.value)">
                 <i :class="logFlow.paused.value ? 'fa-solid fa-play' : 'fa-solid fa-pause'"></i>
-                Tạm dừng
+                {{ logFlow.paused.value ? 'Tiếp tục' : 'Tạm dừng' }}
               </AcuButton>
               <AcuButton :disabled="!logFlow.totalCount.value" @click="logFlow.exportFiltered">
                 <i class="fa-solid fa-upload"></i>
@@ -243,6 +243,7 @@
             >
               <summary class="acu-v2-advanced-tools-page__log-hint-summary">
                 <i class="fa-solid fa-lightbulb acu-v2-advanced-tools-page__log-hint-icon" aria-hidden="true"></i>
+                <code class="acu-v2-advanced-tools-page__log-hint-code">{{ formatHintCode(hintFor(entry)!) }}</code>
                 <span class="acu-v2-advanced-tools-page__log-hint-text">{{ hintFor(entry)!.summary }}</span>
                 <span class="acu-v2-advanced-tools-page__log-hint-toggle">Cách xử lý</span>
               </summary>
@@ -297,6 +298,11 @@ function hintFor(entry: LogEntry): LogErrorHint | null {
     hintCache.set(entry.id, hint);
   }
   return hint;
+}
+
+function formatHintCode(hint: LogErrorHint): string {
+  if (!hint.httpStatus || hint.code === `HTTP_${hint.httpStatus}`) return hint.code;
+  return `${hint.code} · HTTP ${hint.httpStatus}`;
 }
 const panelNavItems = computed(() => [
   ...(showSqlPanel.value ? [{ id: 'advanced-tools-sql-panel', label: advancedToolsCopy.nav.sql }] : []),
@@ -740,6 +746,14 @@ watch(() => logFlow.visibleLogs.value.length, scrollLogListToTop, { flush: 'post
   flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.acu-v2-advanced-tools-page__log-hint-code {
+  flex: 0 0 auto;
+  color: var(--acu-text-3, var(--acu-text-2));
+  font-family: var(--acu-font-mono, monospace);
+  font-size: var(--acu-font-size-caption, 11px);
+  white-space: nowrap;
 }
 
 .acu-v2-advanced-tools-page__log-hint-toggle {

@@ -11,18 +11,21 @@ import { applyTemplateScopeForCurrentChat_ACU } from '../settings/settings-servi
 import {
   attachSeedRowsToCurrentDataFromGuide_ACU,
   buildChatSheetGuideDataFromData_ACU,
+  buildChatSheetGuideDataFromTemplateObj_ACU,
   ensureChatSheetGuideSeeded_ACU,
   getChatSheetGuideDataForIsolationKey_ACU,
   getSortedSheetKeys_ACU,
+  sanitizeTemplateSnapshotForChat_ACU,
   setChatSheetGuideDataForIsolationKey_ACU,
 } from '../template/chat-scope';
+import { prepareStableSheetIdentities_ACU } from '../../shared/sheet-identity';
 import { deleteAllGeneratedEntries_ACU } from '../worldbook/pipeline';
 import { consumeLastMergeSourceInventory_ACU, mergeAllIndependentTables_ACU, mergeAllIndependentTablesLegacyV1_ACU } from '../runtime/helpers-remaining';
 import { readIsolatedTagData_ACU, readLegacyIndependentData_ACU, isLegacyMatchForIsolation_ACU } from '../../data/repositories/chat-message-data-repo';
 import { isV2TagData_ACU, resolveTableStorageStrategy_ACU } from './storage-strategy-resolver';
 import { persistTableMutationLogV2_ACU, type ReplaceExistingIncrementalOptions_ACU } from './storage-frame-v2-persist';
 import { migrateLegacyStorageToV2OnLoad_ACU } from './storage-v2-migration';
-import type { ManualRefillProgressV2_ACU, TableCheckpointV2_ACU, TableMutationOperationV2_ACU, TableMutationSourceV2_ACU, TableWriteConflictUnitV2_ACU } from './storage-frame-v2-types';
+import type { ManualRefillProgressV2_ACU, ManualRefillSessionStateV1_ACU, TableCheckpointV2_ACU, TableMutationOperationV2_ACU, TableMutationSourceV2_ACU, TableWriteConflictUnitV2_ACU } from './storage-frame-v2-types';
 import type { TableWriteTransactionContext_ACU } from './table-write-transaction';
 import type { TableDataObject_ACU } from '../../shared/models/table-data';
 
@@ -52,6 +55,7 @@ export interface TableChatPersistOptions_ACU extends TableFillRequestGuard_ACU {
   forceCheckpoint?: boolean;
   checkpointReason?: TableCheckpointV2_ACU['reason'];
   manualRefillProgress?: ManualRefillProgressV2_ACU;
+  manualRefillSessionV1?: ManualRefillSessionStateV1_ACU | null;
   /** 在本次 V2 entry 写入前替换指定 bucket 的历史增量。 */
   replaceExistingIncremental?: ReplaceExistingIncrementalOptions_ACU;
   /** 调用方已处于 transactionContext.runCommit 临界区内时使用，避免嵌套 commit 锁。 */
@@ -67,9 +71,61 @@ export interface TableChatPersistOptions_ACU extends TableFillRequestGuard_ACU {
 
 const TABLE_PERSIST_COMMIT_MODEL_REQUIRED_ACU = 'Table persistence requires table update commit model; direct unsafe writes are not allowed.';
 
-export async function ensureLegacyStorageMigratedBeforeWrite_ACU(reason = 'table_write'): Promise<{
+/**
+ * 当前隔离区尚无任何持久表身份（storage strategy = empty）时，在首次填表前按显示名为
+ * 生效模板分配稳定 key，并以与初始 seed checkpoint 相同的语义写入 guide/scope
+ * （chat_override）。与用户消息条数无关；已稳定或分配有诊断时保持原样，不新增拒绝条件。
+ * 返回 true 表示身份已改写，调用方须重载运行时后再规划填表。
+ */
+async function pinStableSheetIdentitiesForPristineChat_ACU(reason: string, isolationKey: string): Promise<boolean> {
+  try {
+    const templateObj = parseTableTemplateJson_ACU({ stripSeedRows: false });
+    const identity = prepareStableSheetIdentities_ACU(templateObj);
+    if (identity.keyMap.size === 0) {
+      const details = [...identity.malformedSheetKeys, ...identity.diagnostics.map(item => `${item.code}: ${item.originalName || '(tên bảng trống)'}`)].join('；');
+      if (details) logWarn_ACU(`[PristineIdentity] ${reason}: 无法分配稳定表 key，沿用模板 key：${details}`);
+      return false;
+    }
+    if (![...identity.keyMap].some(([from, to]) => from !== to)) return false;
+
+    // guide 构建会补齐顺序号；先构建再取快照，使 scope 模板与 guide 顺序一致。
+    const guideData = buildChatSheetGuideDataFromTemplateObj_ACU(identity.data, { stripSeedRows: false });
+    const templateSnapshot = sanitizeTemplateSnapshotForChat_ACU(identity.data);
+    if (!guideData || !templateSnapshot?.templateStr) {
+      logWarn_ACU(`[PristineIdentity] ${reason}: 稳定身份模板快照不可用，沿用模板 key。`);
+      return false;
+    }
+    const pinned = setChatSheetGuideDataForIsolationKey_ACU(isolationKey, guideData, {
+      reason: `${reason}:pristine_identity`,
+      syncTemplateScope: true,
+      templateSource: templateSnapshot.templateStr,
+      source: 'pristine_identity',
+    });
+    if (!pinned) {
+      logWarn_ACU(`[PristineIdentity] ${reason}: guide/scope 写入失败，沿用模板 key。`);
+      return false;
+    }
+    applyTemplateScopeForCurrentChat_ACU();
+    try {
+      await saveChatToHost_ACU();
+    } catch (error) {
+      logWarn_ACU(`[PristineIdentity] ${reason}: 保存聊天失败，稳定身份将随后续表格提交一并保存：`, error);
+    }
+    logDebug_ACU(`[PristineIdentity] ${reason}: 已为无持久身份聊天分配稳定表 key（tables=${identity.keyMap.size}）。`);
+    return true;
+  } catch (error) {
+    logWarn_ACU(`[PristineIdentity] ${reason}: 稳定身份准备失败，沿用模板 key：`, error);
+    return false;
+  }
+}
+
+export async function ensureLegacyStorageMigratedBeforeWrite_ACU(reason = 'table_write', {
+  pinPristineIdentity = false,
+}: { pinPristineIdentity?: boolean } = {}): Promise<{
   success: boolean;
   migrated?: boolean;
+  /** 无持久身份聊天已改写为稳定表身份；调用方须重载运行时。 */
+  identityPinned?: boolean;
   data?: TableDataObject_ACU | null;
   error?: string;
 }> {
@@ -82,6 +138,10 @@ export async function ensureLegacyStorageMigratedBeforeWrite_ACU(reason = 'table
     code: settings_ACU.dataIsolationCode,
   };
   const strategy = resolveTableStorageStrategy_ACU(chat, isolationKey, isolationConfig);
+  if (strategy.mode === 'empty') {
+    const identityPinned = pinPristineIdentity && await pinStableSheetIdentitiesForPristineChat_ACU(reason, isolationKey);
+    return { success: true, migrated: false, ...(identityPinned ? { identityPinned: true } : {}) };
+  }
   if (strategy.mode !== 'legacy-v1') return { success: true, migrated: false };
 
   logWarn_ACU(`[LegacyMigrationGate] ${reason}: detected legacy-v1 before write, migrating first. reason=${strategy.reason}${strategy.warning ? `; warning=${strategy.warning}` : ''}`);
@@ -144,6 +204,7 @@ async function persistTablesToChatMessageWithLockOption_ACU(
     forceCheckpoint,
     checkpointReason,
     manualRefillProgress,
+    manualRefillSessionV1,
     replaceExistingIncremental,
     assumeCommitLock,
     strictSave,
@@ -162,7 +223,7 @@ async function persistTablesToChatMessageWithLockOption_ACU(
   const currentIsolationKey = getCurrentIsolationKey_ACU();
 
   const persistCore = async () => {
-    const chat = getChatArray_ACU();
+    const chat = options.chatView?.chat ?? getChatArray_ACU();
     assertTableFillRequestCurrent_ACU(options, targetMessageIndex, chat);
     if (!chat || chat.length === 0) {
       logError_ACU('Save failed: Chat history is empty.');
@@ -175,6 +236,7 @@ async function persistTablesToChatMessageWithLockOption_ACU(
     });
 
     if (strategy.mode === 'legacy-v1') {
+      if (options.chatView) return { saved: false, error: 'Hãy di chuyển bảng chat cũ sang V2 trước.' };
       const migration = await ensureLegacyStorageMigratedBeforeWrite_ACU('persistTablesToChatMessage');
       if (!migration.success) {
         const message = migration.error || 'legacy-v1 table storage migration failed before write.';
@@ -212,7 +274,7 @@ async function persistTablesToChatMessageWithLockOption_ACU(
 
     try {
       const existingGuide = getChatSheetGuideDataForIsolationKey_ACU(currentIsolationKey);
-      if (!existingGuide || !Object.keys(existingGuide).some(k => k.startsWith('sheet_'))) {
+      if (!options.chatView && (!existingGuide || !Object.keys(existingGuide).some(k => k.startsWith('sheet_')))) {
         const templateObjForSeed = parseTableTemplateJson_ACU({ stripSeedRows: false });
         const guideData = buildChatSheetGuideDataFromData_ACU(effectiveTableData, {
           preserveSeedRowsFromGuideData: null,
@@ -238,6 +300,8 @@ async function persistTablesToChatMessageWithLockOption_ACU(
         targetMessageIndex,
         signal: options.signal,
         targetSnapshot: options.targetSnapshot,
+        ...(options.chatView ? { chatView: options.chatView } : {}),
+        ...(options.swipeBody ? { swipeBody: options.swipeBody } : {}),
         source: persistSource,
         afterData: effectiveTableData,
         operations: persistedOperations,
@@ -249,6 +313,7 @@ async function persistTablesToChatMessageWithLockOption_ACU(
         forceCheckpoint: forceCheckpoint === true || treatAsEmptyBootstrap,
         checkpointReason: checkpointReason || (treatAsEmptyBootstrap ? 'init' : undefined),
         manualRefillProgress,
+        ...(manualRefillSessionV1 !== undefined ? { manualRefillSessionV1 } : {}),
         replaceExistingIncremental,
         isolationKey: currentIsolationKey,
         revisionWriteSet,
@@ -300,8 +365,7 @@ export async function saveIndependentTableToChatHistory_ACU(
 /**
  * 检查当前聊天是否为首次初始化（无任何已有表格数据）。
  */
-export async function checkIfFirstTimeInit_ACU(): Promise<boolean> {
-  const chat = getChatArray_ACU();
+export async function checkIfFirstTimeInit_ACU(chat = getChatArray_ACU()): Promise<boolean> {
   if (!chat || chat.length === 0) return true;
 
   const currentIsolationKey = getCurrentIsolationKey_ACU();
@@ -389,14 +453,41 @@ async function initializeJsonTableInChatHistory_ACU(): Promise<{ initialized: bo
  * 从聊天记录加载或创建表格数据到内存。
  * 返回 { loaded: boolean, source: 'merged'|'initialized'|'empty', error?: string }
  * 注意：不再内部调用 refreshMergedDataAndNotify，调用方按需自行刷新。
+ * 加载期间内存表被置空；写入方经 waitForJsonTableLoadIdle_ACU 等待加载结束后再解析目标表。
  */
-export async function loadOrCreateJsonTableFromChatHistory_ACU(): Promise<{
+type JsonTableLoadResult_ACU = {
   loaded: boolean;
   source: 'merged' | 'initialized' | 'empty';
   error?: string;
   /** 本轮当前聊天回放得到的 canonical 快照，供 SQLite hydrate 显式使用。 */
   data?: TableDataObject_ACU | null;
-}> {
+};
+
+let jsonTableLoadFlight_ACU: Promise<JsonTableLoadResult_ACU> | null = null;
+
+export function loadOrCreateJsonTableFromChatHistory_ACU(): Promise<JsonTableLoadResult_ACU> {
+  const flight: Promise<JsonTableLoadResult_ACU> = loadOrCreateJsonTableFromChatHistoryCore_ACU().finally(() => {
+    if (jsonTableLoadFlight_ACU === flight) jsonTableLoadFlight_ACU = null;
+  });
+  jsonTableLoadFlight_ACU = flight;
+  return flight;
+}
+
+/** 同步检查当前是否有聊天表格加载在途。 */
+export function isJsonTableLoadInFlight_ACU(): boolean {
+  return jsonTableLoadFlight_ACU !== null;
+}
+
+/** 等待进行中的聊天表格加载（含其间新发起的加载）全部结束；加载失败不向等待方抛出。 */
+export async function waitForJsonTableLoadIdle_ACU(): Promise<void> {
+  let flight: Promise<JsonTableLoadResult_ACU> | null = jsonTableLoadFlight_ACU;
+  while (flight) {
+    await flight.catch((): undefined => undefined);
+    flight = jsonTableLoadFlight_ACU;
+  }
+}
+
+async function loadOrCreateJsonTableFromChatHistoryCore_ACU(): Promise<JsonTableLoadResult_ACU> {
   _set_currentJsonTableData_ACU(null);
   logDebug_ACU('Attempting to load database from chat history...');
 

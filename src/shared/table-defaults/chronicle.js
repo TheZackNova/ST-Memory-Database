@@ -5,11 +5,11 @@ export const chronicleSheet = {
   uid: "sheet_3NoMc1wI",
   name: "Bảng kỷ yếu",
   sourceData: {
-    note: "Nhật ký theo lượt, sau mỗi lượt tương tác phải chèn ngay một bản ghi mới. (Số cột đánh số từ 0, khớp với chỉ số cột trong dữ liệu bảng)\n- Cột 0: Khoảng thời gian - Khoảng thời gian chính xác diễn ra sự kiện của lượt này.\n- Cột 1: Địa điểm - Địa điểm diễn ra sự kiện của lượt này, mô tả từ lớn đến nhỏ.\n- Cột 2: Kỷ yếu - Ghi lại sự kiện của lượt này một cách khách quan theo góc nhìn bên thứ ba, không thêm suy đoán, ngôn ngữ cảm xúc, diễn giải tiêu cực hay phán đoán chủ quan. Nội dung phải dựa trên các sự việc đã xảy ra rõ ràng trong chính văn, không bổ sung tình tiết chưa xuất hiện, không dưới 300 chữ, phần kết cấm tổng kết hoặc nâng tầm ý nghĩa.\n- Cột 3: Tổng quan - Trong vòng 30 chữ, một câu tóm tắt nội dung kỷ yếu.\n- Cột 4: Mã chỉ mục - Định dạng AMXXXX, XXXX tăng dần từ 0001, không được trùng với mã đã có.\n",
-    initNode: "Khi khởi tạo câu chuyện, chèn một bản ghi mới để ghi lại cốt truyện khởi tạo.",
-    deleteNode: "Cấm xóa.",
-    updateNode: "Cấm thao tác.",
-    insertNode: "Sau mỗi lượt tương tác, chèn một bản ghi mới.\nĐịnh dạng khoảng thời gian bắt buộc là YYYY-MM-DD HH:MM ~ YYYY-MM-DD HH:MM.\nVí dụ SQL: INSERT INTO chronicle (time_span, location, chronicle_text, summary, code_index) VALUES ('2024-03-15 14:00 ~ 2024-03-15 15:00', 'Vương thành·Quảng trường trung tâm', 'Nội dung kỷ yếu của lượt này...', 'Tóm tắt trong một câu', 'AM0002');",
+    note: "Nhật ký cốt truyện theo lượt, sau mỗi lượt tương tác chèn một bản ghi mới (khi xử lý gộp nhiều lượt một lần thì hợp nhất thành một bản ghi).\n\n【Định nghĩa cột】 (số cột đánh từ 0)\n- Cột 0: Khoảng thời gian time_span (bắt buộc, định dạng YYYY-MM-DD HH:MM ~ YYYY-MM-DD HH:MM)\n- Cột 1: Địa điểm location (bắt buộc, mô tả ngắn gọn từ lớn đến nhỏ)\n- Cột 2: Kỷ yếu chronicle_text (bắt buộc, 240-480 chữ, ghi khách quan trung lập từ góc nhìn bên thứ ba những sự thật rõ ràng trong chính văn, bỏ tu từ, hội thoại và bình luận chủ quan, để kết mở, cấm tổng kết thăng hoa hay diễn giải quá mức)\n- Cột 3: Tổng quan summary (bắt buộc, ≤30 chữ, một câu khái quát sự kiện cốt lõi của lượt này)\n- Cột 4: Mã chỉ mục code_index (bắt buộc, duy nhất, tăng dần 4 chữ số từ AM0001, không được trùng số)",
+    initNode: "Khi khởi tạo câu chuyện, chèn bản ghi đầu tiên (AM0001) ghi lại sự kiện mở đầu.",
+    deleteNode: "Cấm.",
+    updateNode: "Cấm.",
+    insertNode: "Sau mỗi lượt tương tác chèn một bản ghi mới; cả 5 cột đều phải điền, mã chỉ mục tăng dần theo bản ghi trước.\nVí dụ SQL: INSERT INTO chronicle (time_span, location, chronicle_text, summary, code_index) VALUES ('2026-03-15 09:00 ~ 2026-03-15 09:30', 'Khu phố cổ·Quán trà phố cũ', 'Nội dung kỷ yếu khách quan của lượt này...', 'Gặp mặt ở quán trà, thu được manh mối', 'AM0002');",
     ddl: `CREATE TABLE chronicle ( -- Bảng kỷ yếu
   row_id INTEGER PRIMARY KEY, -- Số hàng
   time_span TEXT NOT NULL CHECK(time_span GLOB '????-??-?? ??:?? ~ ????-??-?? ??:??'), -- Khoảng thời gian
@@ -47,12 +47,14 @@ export const chronicleSheet = {
     extraIndexEnabled: true,
     extraIndexEntryName: "Chỉ mục kỷ yếu",
     extraIndexColumns: [
-      "Tổng quan",
-      "Mã chỉ mục"
+      "Mã chỉ mục",
+      "Khoảng thời gian",
+      "Tổng quan"
     ],
     extraIndexColumnModes: {
-      "Tổng quan": "index_only",
-      "Mã chỉ mục": "both"
+      "Mã chỉ mục": "both",
+      "Khoảng thời gian": "both",
+      "Tổng quan": "index_only"
     },
     extraIndexInjectionTemplate: "<Tổng quan sự kiện đã xảy ra>\n$1\n</Tổng quan sự kiện đã xảy ra>",
     entryPlacement: {

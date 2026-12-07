@@ -68,7 +68,7 @@
         >
           <AcuFormRow
             label="AI bổ sung từ khóa"
-            hint="Khi bật, trước mỗi lần gửi sẽ gọi thêm một lần AI để tạo từ khóa truy xuất; khi tắt chỉ dùng chính đầu vào của người dùng để truy hồi, tiết kiệm một lượt gọi."
+            hint="Khi bật, mỗi lần gửi sẽ gọi thêm một lần AI để tạo từ khóa; khi tắt sẽ dùng thẳng đầu vào của bạn để truy hồi trí nhớ, tiết kiệm thời gian hơn."
           >
             <AcuToggle
               :model-value="vector.form.keywordGenerationEnabled"
@@ -80,7 +80,7 @@
           </AcuFormRow>
           <AcuFormRow
             label="Preset API từ khóa"
-            hint="Mặc định dùng API hiện tại, chỉ dùng để tạo từ khóa trước khi gửi."
+            hint="Mặc định dùng API hiện tại, chọn riêng thì chỉ dùng để tạo từ khóa."
           >
             <AcuSelect
               :options="keywordApiOptions"
@@ -94,7 +94,7 @@
           <div class="acu-v2-vector-index-page__number-grid">
             <AcuFormRow
               label="Số tầng ngữ cảnh đọc"
-              hint="Số tầng hội thoại gần nhất được đọc khi tạo từ khóa; 1 tầng = 1 phản hồi AI + 1 đầu vào người dùng phía trên nó."
+              hint="Số lượt hội thoại nhìn lại khi tạo từ khóa (1 lượt = 1 đầu vào người dùng + 1 phản hồi AI)."
             >
               <AcuInput
                 :model-value="vector.form.keywordContextPairCount"
@@ -108,7 +108,7 @@
             </AcuFormRow>
             <AcuFormRow
               label="Số lần thử tối đa"
-              hint="Khi tạo từ khóa thất bại sẽ quay về dùng chính đầu vào người dùng để truy hồi, không chặn việc gửi gốc."
+              hint="Khi tạo từ khóa thất bại, tự dùng nguyên văn của bạn để truy hồi trí nhớ, không ảnh hưởng việc gửi."
             >
               <AcuInput
                 :model-value="vector.form.keywordGenerationMaxAttempts"
@@ -184,7 +184,7 @@
               </AcuFormRow>
               <AcuFormRow
                 label="Chỉ thị xếp hạng lại"
-                hint="Mặc định bật; khi để trống sẽ không gửi instruction tới dịch vụ Rerank, dùng để tương thích dịch vụ không hỗ trợ trường này."
+                hint="Mặc định bật. Nếu nhà cung cấp Rerank không hỗ trợ chỉ dẫn kèm theo và báo lỗi, xóa trống là được."
               >
                 <textarea
                   v-model="vectorApiConfig.form.rerankInstruction"
@@ -195,7 +195,7 @@
               </AcuFormRow>
               <AcuFormRow
                 label="Số mục mỗi lô"
-                :hint="`Khi ứng viên vượt số này sẽ chia lô gọi song song rồi gộp điểm. Nhà cung cấp thường giới hạn dưới 500 mục mỗi yêu cầu, phạm vi ${RERANK_BATCH_SIZE_LIMITS.min}–${RERANK_BATCH_SIZE_LIMITS.max}, mặc định ${RERANK_BATCH_SIZE_LIMITS.default}.`"
+                :hint="`Khi số ứng viên vượt giá trị này sẽ chia lô gửi Rerank rồi gộp kết quả, nhà cung cấp thường giới hạn mỗi lần dưới 500 mục, phạm vi ${RERANK_BATCH_SIZE_LIMITS.min}–${RERANK_BATCH_SIZE_LIMITS.max}, mặc định ${RERANK_BATCH_SIZE_LIMITS.default}.`"
               >
                 <AcuInput
                   :model-value="vectorApiConfig.form.rerankBatchSize"
@@ -256,7 +256,7 @@
         <div class="acu-v2-vector-index-page__number-grid">
           <AcuFormRow
             label="Truy hồi kết hợp"
-            hint="Khi bật, truy hồi thưa BM25 được hợp nhất với kết quả vector; khi tắt chỉ dùng truy hồi vector."
+            hint="Khi bật sẽ gộp kết quả khớp từ khóa và tìm kiếm vector để lọc; khi tắt chỉ dùng tìm kiếm vector."
           >
             <AcuToggle
               :model-value="vector.form.hybridRetrievalEnabled"
@@ -266,7 +266,7 @@
           </AcuFormRow>
           <AcuFormRow
             label="Ngưỡng kích hoạt"
-            hint="Khi số hàng kỷ yếu hợp lệ đạt ngưỡng, trước khi gửi sẽ tạo từ khóa và truy hồi các phân đoạn; chưa đạt thì giữ quy trình chỉ mục gốc."
+            hint="Số kỷ yếu đạt giá trị này mới bật lọc tìm kiếm, chưa đạt thì xử lý toàn bộ như cũ."
           >
             <AcuInput
               :model-value="vector.form.summaryIndexKeywordMinRows"
@@ -280,7 +280,7 @@
           </AcuFormRow>
           <AcuFormRow
             label="TopK"
-            hint="Số hàng sắp xếp tối đa đưa vào mục lục chỉ mục kỷ yếu (các hàng chèn cố định gần nhất tính riêng); khi số hàng ứng viên không vượt quá số này sẽ bỏ qua Rerank, khi ghi khôi phục thứ tự gốc."
+            hint="Mỗi lần truy hồi tối đa bao nhiêu kỷ yếu liên quan (không tính số mục gần nhất cố định). Khi số ứng viên không vượt giá trị này sẽ bỏ qua Rerank và ghi theo thứ tự gốc."
           >
             <AcuInput
               :model-value="vector.form.topK"
@@ -292,7 +292,7 @@
           </AcuFormRow>
           <AcuFormRow
             label="Điểm sàng lọc tối thiểu"
-            hint="Ngưỡng điểm cosine của Embedding, thấp hơn sẽ không vào nhóm ứng viên. Khi văn bản nguồn chứa nội dung kỷ yếu, phân bố điểm nhìn chung thấp hơn, mặc định 0.35."
+            hint="Ngưỡng độ liên quan tối thiểu, thấp hơn điểm này không vào danh sách ứng viên, mặc định 0.35."
           >
             <AcuInput
               :model-value="vector.form.minScore"
@@ -305,7 +305,7 @@
           </AcuFormRow>
           <AcuFormRow
             label="Giới hạn ứng viên"
-            hint="Số phân đoạn ứng viên mà dense/BM25 mỗi bên giữ lại, cũng là giới hạn nhóm ứng viên sau khi hợp nhất; Rerank tự chia lô theo số mục mỗi lô. Không được nhỏ hơn TopK."
+            hint="Giới hạn ứng viên giữ lại ở vòng lọc đầu, không được nhỏ hơn số mục truy hồi cuối cùng."
           >
             <AcuInput
               :model-value="vector.form.recallCandidateLimit"
@@ -317,7 +317,7 @@
           </AcuFormRow>
           <AcuFormRow
             label="Ghi cố định"
-            hint="N kỷ yếu gần nhất được ghi cố định, không tham gia xếp hạng; tính vào ngưỡng kích hoạt, không tính vào TopK."
+            hint="N kỷ yếu gần nhất luôn được giữ, không tham gia lọc loại."
           >
             <AcuInput
               :model-value="vector.form.recentFixedInjectCount"
@@ -330,7 +330,7 @@
           </AcuFormRow>
           <AcuFormRow
             label="Không gian tên"
-            hint="Dùng để phân biệt bộ nhớ đệm chỉ mục của các cuộc trò chuyện khác nhau, sẽ nối với định danh cuộc trò chuyện hiện tại."
+            hint="Tiền tố chỉ mục để phân biệt các cuộc trò chuyện, thường để mặc định là được."
           >
             <AcuInput
               :model-value="vector.form.vectorNamespace"
@@ -350,7 +350,7 @@
         <div class="acu-v2-vector-index-page__number-grid">
           <AcuFormRow
             label="Chia nội dung kỷ yếu theo câu"
-            hint="Mặc định tắt: mỗi hàng một vector (tổng quan + toàn bộ nội dung kỷ yếu), dung lượng chỉ mục chỉ tăng theo số hàng. Khi bật sẽ chia nội dung theo số câu bên dưới, truy hồi mịn hơn nhưng số phân đoạn tăng gấp bội; sau khi đổi cần xây lại chỉ mục."
+            hint="Mặc định tắt, mỗi kỷ yếu được lưu trữ nguyên khối, tiết kiệm chỗ. Khi bật sẽ chia nội dung theo số câu bên dưới, tìm chi tiết hơn nhưng dung lượng chỉ mục tăng gấp đôi; đổi xong cần dựng lại chỉ mục."
           >
             <AcuToggle
               :model-value="vector.form.summaryIndexChunkChronicleBySentence"
@@ -362,7 +362,7 @@
           </AcuFormRow>
           <AcuFormRow
             label="Số câu mỗi khối"
-            hint="Chỉ có hiệu lực khi bật chia theo câu: số câu mỗi phân đoạn, càng nhỏ càng mịn và càng nhiều phân đoạn."
+            hint="Có hiệu lực khi bật chia theo câu, đặt bao nhiêu câu thành một đoạn, càng nhỏ càng chi tiết."
           >
             <AcuInput
               :model-value="vector.form.summaryChunkSentenceCount"
@@ -375,7 +375,7 @@
               "
             />
           </AcuFormRow>
-          <AcuFormRow label="Số hàng tối đa mỗi yêu cầu" hint="Số hàng kỷ yếu tối đa mà một yêu cầu embedding bao phủ; cùng với ngân sách ký tự giới hạn kích thước yêu cầu.">
+          <AcuFormRow label="Số hàng tối đa mỗi yêu cầu" hint="Mỗi yêu cầu Embedding xử lý tối đa mấy kỷ yếu, tránh gửi một lần quá lớn.">
             <AcuInput
               :model-value="vector.form.summaryIndexArchiveMaxConcurrency"
               type="number"
@@ -389,7 +389,7 @@
               "
             />
           </AcuFormRow>
-          <AcuFormRow label="Ngân sách ký tự mỗi yêu cầu" hint="Giới hạn ký tự đầu vào cục bộ của một yêu cầu embedding, không đồng nghĩa với giới hạn token của nhà cung cấp. Khi một hàng vượt quá sẽ được gọi riêng và ghi chẩn đoán.">
+          <AcuFormRow label="Ngân sách ký tự mỗi yêu cầu" hint="Giới hạn số chữ của mỗi yêu cầu Embedding, mục nào quá dài sẽ được gửi riêng.">
             <AcuInput
               :model-value="vector.form.summaryIndexArchiveMaxInputChars"
               type="number"
@@ -398,7 +398,7 @@
               @change="vector.setNumberField('summaryIndexArchiveMaxInputChars', $event)"
             />
           </AcuFormRow>
-          <AcuFormRow label="Số yêu cầu đồng thời" hint="Số yêu cầu HTTP embedding tối đa chạy đồng thời; đặt 1 để chạy tuần tự cho tương thích.">
+          <AcuFormRow label="Số yêu cầu đồng thời" hint="Gửi đồng thời tối đa mấy yêu cầu Embedding; đặt 1 là gửi từng cái, ổn định nhất.">
             <AcuInput
               :model-value="vector.form.summaryIndexArchiveEmbeddingConcurrency"
               type="number"
@@ -409,7 +409,7 @@
           </AcuFormRow>
           <AcuFormRow v-if="SHOW_LEGACY_VECTOR_MAINTENANCE_UI"
             label="Gia tăng cuộn"
-            hint="Hiện đang tạm dừng do yêu cầu vòng đời phát hành bất biến của V2. Dù cấu hình cũ đã bật, việc lưu trữ vẫn ghi an toàn vào snapshot một tệp V2."
+            hint="Công tắc cũ này hiện đã tạm ngưng, bật cũng không có tác dụng, hệ thống sẽ tự lưu trữ an toàn theo cách mới."
           >
             <AcuToggle
               :model-value="vector.form.summaryIndexRollingDeltaEnabled"
@@ -419,7 +419,7 @@
           </AcuFormRow>
           <AcuFormRow v-if="SHOW_LEGACY_VECTOR_MAINTENANCE_UI"
             label="Ngưỡng gộp K"
-            hint="Chỉ giữ để tương thích cấu hình cũ; không có hiệu lực cho đến khi gia tăng cuộn khôi phục ngữ nghĩa phát hành an toàn V2."
+            hint="Chỉ dùng để tương thích cấu hình cũ, hiện không có hiệu lực."
           >
             <AcuInput
               :model-value="vector.form.summaryIndexRollingDeltaFoldThreshold || 15"
@@ -433,7 +433,7 @@
         <AcuFormRow
           v-if="SHOW_LEGACY_VECTOR_MAINTENANCE_UI"
           label="Cổng ghi V2"
-          hint="Mặc định bật (người dùng cài mới hoặc chưa cấu hình rõ ràng mặc định đi đường lưu trữ V2). Tắt chỉ chặn ghi snapshot V2 mới; snapshot V2 đã phát hành vẫn đọc được, tuyệt đối không quay lại ghi đè đường cũ."
+          hint="Mặc định bật, dùng cách lưu trữ bản mới. Khi tắt sẽ không ghi lưu trữ bản mới nữa, nhưng phần đã lưu vẫn đọc bình thường."
         >
           <AcuToggle
             :model-value="vector.form.summaryIndexV2WriteEnabled"
@@ -444,7 +444,7 @@
         <AcuFormRow
           v-if="SHOW_LEGACY_VECTOR_MAINTENANCE_UI"
           label="Danh sách cho phép scope ghi V2"
-          hint="Mỗi dòng một canonical scope fingerprint. Để trống nghĩa là không giới hạn thêm writer đã bật rõ ràng; scope sai sẽ không được ghi."
+          hint="Mục nâng cao: giới hạn định danh phạm vi được phép ghi, người dùng thường để trống là được."
         >
           <textarea
             :value="vector.form.summaryIndexV2WriteScopeAllowlistText"
@@ -600,7 +600,7 @@ async function onDeleteCurrentIndex(): Promise<void> {
   const confirmed = await dialogStore.confirm({
     title: "Xóa chỉ mục hiện tại",
     message:
-      "Xóa chỉ mục giao hỏa của cuộc trò chuyện hiện tại? Việc này sẽ gỡ tham chiếu chỉ mục và dọn các tài sản ngoài có thể thu hồi, sau đó cần xây lại.",
+      "Chắc chắn xóa chỉ mục giao hỏa của cuộc trò chuyện hiện tại? Xóa xong cần dựng lại.",
     confirmLabel: "Xóa chỉ mục",
     confirmVariant: "danger",
   });

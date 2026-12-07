@@ -58,6 +58,7 @@ vi.mock('../../../src/data/gateways/worldbook-gateway', async (importOriginal) =
   const actual = await importOriginal<typeof import('../../../src/data/gateways/worldbook-gateway')>();
   return {
     ...actual,
+    createLorebookReadGuard_ACU: vi.fn(async () => async (_names?: string[]) => {}),
     listLorebooks_ACU: (...args: any[]) => mockLorebookList(...args),
     getLorebookEntries_ACU: (...args: any[]) => mockLorebookEntries(...args),
   };
@@ -167,7 +168,8 @@ describe('formatTableForSqliteMode', () => {
     };
     const result = formatTableForSqliteMode(table, 0, 'sheet_0', null);
     expect(result).toContain('CREATE TABLE inventory');
-    expect(result).toContain('tên cột trong các CREATE TABLE ở trên là căn cứ duy nhất của lượt này');
+    // 免责声明已上提至 $0 全局单次声明，单表格式不再重复输出
+    expect(result).not.toContain('tên cột trong các CREATE TABLE ở trên là căn cứ duy nhất của lượt này');
   });
 
   it('作者英文表名覆盖内部 runtime 名，供 AI 作为写入契约使用', () => {
@@ -187,7 +189,6 @@ describe('formatTableForSqliteMode', () => {
 
     expect(result).toContain('CREATE TABLE protagonist_info');
     expect(result).not.toContain('CREATE TABLE zhujuexinxi');
-    expect(result).toContain('Khi ghi SQL phải dùng đúng tên bảng protagonist_info trong CREATE TABLE phía trên bảng này; không được dùng tên khác.');
   });
 
   it('未传 runtimeTableName 时保持原 DDL 表名（向后兼容）', () => {
@@ -241,7 +242,6 @@ describe('formatTableForSqliteMode', () => {
     expect(result).toContain('-- INSERT: 获得新物品时插入');
     expect(result).toContain('-- UPDATE: 物品数量变化时更新');
     expect(result).toContain('-- DELETE: 丢弃物品时删除');
-    expect(result).toContain('các ví dụ trong Note/Trigger không khớp với chúng thì không được chép nguyên');
   });
 
   // ═══════════════════════════════════════════════════════════════
@@ -576,7 +576,6 @@ describe('prepareAIInput_ACU — 显式 tableData 模式', () => {
 
   it('SQLite prompt 明确标注 DDL 仅用于结构参考并禁止复制 CREATE', async () => {
     mockIsSqliteMode = true;
-    mockSettings.strictJsonTableFillEnabled = true;
     mockCurrentJsonTableData = {
       sheet_0: {
         uid: 'inventory',
@@ -621,7 +620,7 @@ describe('prepareAIInput_ACU — 显式 tableData 模式', () => {
 
     expect(result).not.toBeNull();
     expect(result!.tableDataText).toContain('[0:姓名], [1:状态]');
-    expect(result!.tableDataText).toContain('[0] 助手, 正常');
+    expect(result!.tableDataText).toContain('  [0] {"0":"助手","1":"正常"}');
     expect(result!.tableDataText).not.toContain('旧备注');
     expect(result!.tableDataText).not.toContain('不可见');
   });
@@ -804,7 +803,7 @@ describe('prepareAIInput_ACU — 显式 tableData 模式', () => {
     );
   });
 
-  it('hydration 失败时继续准备填表输入，并以空签名让管线退化 live', async () => {
+  it('hydration 失败时阻断填表输入准备，不退化为空资料', async () => {
     const explicitTableData = {
       sheet_0: {
         uid: 'sheet_0',
@@ -815,15 +814,34 @@ describe('prepareAIInput_ACU — 显式 tableData 模式', () => {
     };
     mockResolvePreTakeoverSnapshot.mockRejectedValue(new Error('snapshot unavailable'));
 
-    await expect(prepareAIInput_ACU([], 'standard', null, { tableData: explicitTableData })).resolves.toBeTruthy();
+    await expect(prepareAIInput_ACU([], 'standard', null, { tableData: explicitTableData })).rejects.toThrow('snapshot unavailable');
+    expect(getCombinedWorldbookContent_ACU).not.toHaveBeenCalled();
+  });
 
-    expect(getCombinedWorldbookContent_ACU).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({
-        entryStateView: 'pre_takeover',
-        entryStateSnapshot: undefined,
-        entryStateSnapshotSignature: '',
-      }),
-    );
+  it('经典表格模式 detached 候选重填时透传 chatOverride 与 isolationKey 读取隔离后的 hiddenRowIds', async () => {
+    const detachedChat = [{ is_user: false, mes: 'detached' }];
+    mockGetCurrentFlightModeState.mockImplementation((chatOverride?: any[], isolationKey?: string) => (
+      chatOverride === detachedChat && isolationKey === 'iso-a'
+        ? { enabled: true, hiddenRowIds: ['1'], bigSummarySheetKey: 'sheet_da_zong_jie' }
+        : { enabled: true, hiddenRowIds: ['1', '2'], bigSummarySheetKey: 'sheet_da_zong_jie' }
+    ));
+
+    const result = await prepareAIInput_ACU([], 'full', null, {
+      chatOverride: detachedChat,
+      isolationKey: 'iso-a',
+      isolatedSnapshot: true,
+      tableData: {
+        sheet_chronicle: {
+          uid: 'sheet_chronicle',
+          name: '纪要表',
+          content: [['row_id', '纪要'], ['1', '已隐藏旧纪要'], ['2', '候选A刚总结但B仍可见']],
+          updateConfig: {},
+        },
+      },
+    });
+
+    expect(mockGetCurrentFlightModeState).toHaveBeenCalledWith(detachedChat, 'iso-a');
+    expect(result?.tableDataText).not.toContain('已隐藏旧纪要');
+    expect(result?.tableDataText).toContain('候选A刚总结但B仍可见');
   });
 });

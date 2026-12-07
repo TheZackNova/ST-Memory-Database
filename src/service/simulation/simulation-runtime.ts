@@ -1,7 +1,7 @@
 import { getChatArray_ACU, saveChatToHostStrict_ACU } from '../../data/gateways/chat-gateway';
 import { getActiveChatStorageIdentity_ACU } from '../../data/storage/chat-history';
 import { logDebug_ACU, logWarn_ACU } from '../../shared/utils';
-import { callAIChatTurn_ACU, callAIWithResolvedPreset_ACU } from '../ai/api-call';
+import { callAIChatTurn_ACU, callAIWithResolvedPreset_ACU, isApiPresetUnresolvedError_ACU, isRetryableAiRequestError_ACU } from '../ai/api-call';
 import { callContinuationInternalAiWithRetry_ACU } from '../continuation/internal-ai-call';
 import { agentNativeTools_ACU, type AiChatTurn_ACU } from '../ai/native-tool';
 import { settings_ACU } from '../runtime/state-manager';
@@ -64,6 +64,7 @@ import { assertWorldSimulationHostRun_ACU, requireWorldSimulationHostAnchor_ACU 
 import { ZeroLayerStore_ACU } from '../zero-layer/store';
 import { ZERO_LAYER_CARRIER_FIELD_ACU, ZeroLayerError_ACU, type ZeroLayerEnvelope_ACU } from '../zero-layer/model';
 import { ZeroLayerSimulationStore_ACU, emptyZeroLayerSimulation_ACU } from '../zero-layer/simulation-store';
+import { isZeroLayerFeatureEnabled_ACU } from '../zero-layer/feature-policy';
 import { appendZeroLayerSimulationSessionEvent_ACU, appendZeroLayerSimulationUserInstruction_ACU, createZeroLayerSimulationAgentStorage_ACU } from '../zero-layer/simulation-agent-storage';
 import { commitZeroLayerSimulationFields_ACU, commitZeroLayerSimulationFinal_ACU } from '../zero-layer/simulation-commit';
 import { validateZeroLayerSimulationReceipt_ACU } from '../zero-layer/simulation-validation';
@@ -82,11 +83,16 @@ const WORLD_SIMULATION_RETRY_DELAY_SECONDS_ACU = 3;
 
 function isRetryableWorldSimulationTransportError_ACU(error: unknown): boolean {
   if (error instanceof ZeroLayerError_ACU) return false;
-  if (error instanceof WorldSimulationValidationError_ACU) return false;
+  if (error instanceof WorldSimulationValidationError_ACU) return error.error.retryable === true;
+  if (isApiPresetUnresolvedError_ACU(error)) return false;
   if (error instanceof DOMException && error.name === 'AbortError') return false;
   if (error instanceof Error && error.name === 'AbortError') return false;
-  if (error instanceof Error && error.message === 'WORLD_SIMULATION_RUN_STALE') return false;
-  return true;
+  if (error instanceof Error && (
+    error.message === 'WORLD_SIMULATION_RUN_STALE'
+    || error.message === 'WORLD_SIMULATION_STAGE_STALE'
+    || error.message === 'WORLD_SIMULATION_LEDGER_STALE'
+  )) return false;
+  return isRetryableAiRequestError_ACU(error);
 }
 
 async function invokeWorldSimulationAgent_ACU(
@@ -134,7 +140,7 @@ async function invokeWorldSimulationAgentOnce_ACU(
     });
     if (response.content.trim() || response.toolCalls.length) return response;
     throw new WorldSimulationValidationError_ACU(createWorldSimulationError_ACU(
-      'WORLD_SIMULATION_AGENT_PROTOCOL_INVALID', 'agent_loop', 'Agent mô phỏng thế giới trả về phản hồi rỗng', false, { role },
+      'WORLD_SIMULATION_INTERNAL_AI_FAILED', 'agent_loop', 'Agent mô phỏng thế giới trả về phản hồi rỗng', true, { role, reason: 'empty_response' },
     ));
   } finally {
     settleWorldSimulationInternalAiRequest_ACU(requestId);
@@ -619,7 +625,7 @@ export class WorldSimulationRuntime_ACU {
       return;
     }
     const abort = () => { this.orchestrator.cancel(store.getChatIdentity()); };
-    signal.addEventListener('abort', abort, { once: true });
+    signal.addEventListener('abort', abort, { once: true }); // arch-ok: AbortSignal 取消逻辑结算，非 DOM 监听；finally 释放。
     try {
       readTurn();
       const outcome = run && run.kind === 'logical' && run.logicalRef.turnId === turnId
@@ -825,6 +831,7 @@ let runtime_ACU: WorldSimulationRuntime_ACU | null = null;
 let logicalRuntimeKey_ACU: string | null = null;
 let logicalRuntimeChat_ACU: any[] | null = null;
 function readEnabledSimulationCarrier_ACU(chat: any[]): ZeroLayerEnvelope_ACU | null {
+  if (!isZeroLayerFeatureEnabled_ACU()) return null;
   const source = chat.some(message => message && Object.prototype.hasOwnProperty.call(message, ZERO_LAYER_CARRIER_FIELD_ACU))
     ? new ZeroLayerStore_ACU().readSnapshot() : null;
   return source?.enabled ? source : null;

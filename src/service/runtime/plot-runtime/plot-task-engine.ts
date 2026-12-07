@@ -1,6 +1,8 @@
 import { resolvePlotApiTransport_ACU } from '../../ai/plot-api-route';
+import { classifyLorebookReadError_ACU } from '../../../shared/lorebook-read-error';
 import type { PlotRequestContext_ACU } from './plot-request-context';
 import { withSqlTemplateReadContext_ACU } from '../template-vars/sql-query-var';
+import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntryComment_ACU, startsWithSummaryIndexEntryComment_ACU } from '../../../shared/builtin-names.js';
 
 /**
  * service/runtime/plot-runtime/plot-task-engine.ts
@@ -8,7 +10,7 @@ import { withSqlTemplateReadContext_ACU } from '../template-vars/sql-query-var';
  * 从 helpers-plot-runtime.ts 拆出（L532-L1023 + L1513-L1618）
  */
 import { DEFAULT_PLOT_SETTINGS_ACU } from '../../../shared/defaults-json.js';
-import { callApi_ACU, callApiWithPlotPreset_ACU, getApiConfigByPreset_ACU } from '../../ai/api-call';
+import { callApi_ACU, callApiWithPlotPreset_ACU, getApiConfigByPreset_ACU, isApiPresetUnresolvedError_ACU, isRetryableAiRequestError_ACU } from '../../ai/api-call';
 import { abortController_ACU, currentChatFileIdentifier_ACU, currentJsonTableData_ACU, planningGuard_ACU, settings_ACU, tempPlotToSave_ACU, _set_tempPlotToSave_ACU, _set_currentJsonTableData_ACU, _set_pendingFinalGenerationGreenlights_ACU } from '../state-manager';
 import { getCurrentCharacterWorldbookBinding_ACU } from '../../../data/gateways/character-gateway';
 import { getChatArray_ACU } from '../../../data/gateways/chat-gateway';
@@ -18,21 +20,22 @@ import { buildCombinedWorldbookContentByStrategy_ACU, collectCombinedWorldbookEn
 import { createPlotWorldbookReadContext_ACU, type PlotWorldbookReadContext_ACU } from './plot-worldbook-read-context';
 import { isDatabaseGeneratedLorebookEntry_ACU, resolveGeneratedEntriesForTable_ACU } from '../../worldbook/worldbook-placeholder-classification';
 
-import { escapeRegExp_ACU, hashUserInput_ACU, isEntryBlocked_ACU, logDebug_ACU, logError_ACU, logWarn_ACU, normalizeNonNegativeInteger_ACU, normalizePositiveInteger_ACU, normalizeExcludeRules_ACU, normalizeExtractRules_ACU } from '../../../shared/utils';
+import { hashUserInput_ACU, isEntryBlocked_ACU, logDebug_ACU, logError_ACU, logWarn_ACU, normalizeNonNegativeInteger_ACU, normalizePositiveInteger_ACU, normalizeExcludeRules_ACU, normalizeExtractRules_ACU } from '../../../shared/utils';
+import { stripThinkingAndUiBlocks_ACU } from '../../../shared/text-thinking-utils';
 import { ensurePlotTasksCompat_ACU, getPlotPromptContentByIdFromSettings_ACU, normalizePlotTask_ACU, normalizePlotTasks_ACU } from '../../plot/plot-logic';
 import { parseRandomTags_ACU, replaceRandomVariables_ACU, getLatestAIMessageContent_ACU, getLatestUserMessageContent_ACU, composeSeedMatchContent_ACU, replaceDbSqlVariables } from '../template-vars';
 import { applyContextTagFilters_ACU, applyExcludeRulesToText_ACU } from '../helpers-context-tags';
 import { mergeAllIndependentTables_ACU } from '../helpers-data-merge';
-import { formatTableDataForLLM_ACU, formatOutlineTableForPlot_ACU, formatSummaryIndexForPlot_ACU, getSummaryIndexContentForPlot_ACU } from './plot-data-format';
-import { getNormalizedPlotMessageRole_ACU, tryRenderPlotTemplateWithEjs_ACU, renderPlotTaskContentWithIsolatedVariables_ACU, extractPlotTagsFromResponse_ACU, getPlotPlaceholderTagNames_ACU, buildPlotTagMapFromText_ACU, replacePlotTagPlaceholders_ACU, buildTaskWorldbookTriggerText_ACU, sortPlotTaskResults_ACU, aggregatePlotTaskTags_ACU, buildPlotSaveContentFromTaskResults_ACU, buildFinalPlotInjectionMessage_ACU } from './plot-tag-utils';
+import { formatTableDataForLLM_ACU, formatOutlineTableForPlot_ACU, formatSummaryIndexForPlot_ACU, getSummaryIndexContentForPlot_ACU, unwrapEventOverviewShell_ACU } from './plot-data-format';
+import { getNormalizedPlotMessageRole_ACU, tryRenderPlotTemplateWithEjs_ACU, renderPlotTaskContentWithIsolatedVariables_ACU, extractPlotTagsFromResponse_ACU, inspectPlotTagExtraction_ACU, parseTagList_ACU, getPlotPlaceholderTagNames_ACU, buildPlotTagMapFromText_ACU, replacePlotTagPlaceholders_ACU, buildTaskWorldbookTriggerText_ACU, sortPlotTaskResults_ACU, aggregatePlotTaskTags_ACU, buildPlotSaveContentFromTaskResults_ACU, buildFinalPlotInjectionMessage_ACU } from './plot-tag-utils';
 import { flushPlotPendingSave_ACU, getPlotFromHistory_ACU, savePlotToLatestMessage_ACU } from './plot-history-preset';
 import { abortableDelay } from '../../../shared/abortable-delay';
 import { runAgentDecisionForPlot_ACU, type AgentDecisionResult_ACU, type AgentWorldbookRef_ACU } from '../../agent/agent-decision-engine';
 import { normalizeAgentContextSettings_ACU } from '../../agent/agent-prompt-template';
 import { getWorldbookEntryKeywordsForSkillify_ACU, isDatabaseGeneratedWorldbookEntryForAgent_ACU } from '../../agent/agent-skillify-service';
-import { clearFinalGenerationGreenlights_ACU, resolvePreTakeoverWorldbookSnapshot_ACU, writeFinalGenerationGreenlights_ACU } from '../../agent/agent-worldbook-takeover';
-import { hasUsableWorldbookSkillMeta_ACU, resolveAgentWorldbookFilterAvailability_ACU } from '../../agent/agent-worldbook-skill-meta';
-import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntryComment_ACU, startsWithSummaryIndexEntryComment_ACU } from '../../../shared/builtin-names.js';
+import { recoverAgentWorldbookAfterFailure_ACU, resolvePreTakeoverWorldbookSnapshot_ACU, writeFinalGenerationGreenlights_ACU } from '../../agent/agent-worldbook-takeover';
+import { getAgentWorldbookRuntimeRevision_ACU, isAgentWorldbookNativeFallback_ACU, isAgentWorldbookRuntimeEnabled_ACU, setAgentWorldbookNativeFallback_ACU } from '../../agent/agent-worldbook-runtime-state';
+import { hasUsableWorldbookSkillMeta_ACU, resolveAgentWorldbookFilterAvailability_ACU, type AgentWorldbookFilterAvailability_ACU } from '../../agent/agent-worldbook-skill-meta';
 
   type PlotWorldbookAgentMode_ACU = 'normal' | 'agent-controlled';
 
@@ -54,6 +57,8 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
     readContext?: PlotWorldbookReadContext_ACU;
     entriesByBook?: Record<string, any[]>;
     history?: readonly Record<string, any>[];
+    nativeWorldbookState?: boolean;
+    onAgentFailure?: (error: unknown) => Promise<void>;
   };
 
   function hasPlotTaskAgentSkill_ACU(task: Record<string, any> | null | undefined): boolean {
@@ -90,6 +95,8 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
       readContext: options?.readContext,
       entriesByBook: options?.entriesByBook && typeof options.entriesByBook === 'object' ? options.entriesByBook : undefined,
       history: options?.history,
+      nativeWorldbookState: options?.nativeWorldbookState === true,
+      onAgentFailure: options?.onAgentFailure,
     };
   }
 
@@ -162,6 +169,58 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
       normalizePlotTasks_ACU(plotSettings)
         .filter((task: any) => task && task.enabled !== false),
     );
+  }
+
+  // [幂等闸] 剧情推进把用户输入包进注入外壳（默认 finalSystemDirective：
+  // 「以下是用户的本轮输入：\n<本轮用户输入>$8</本轮用户输入>」）后送生成；输入框/楼层里
+  // 滞留的包装产物被下一轮当作原文再包一层，历史楼层就会出现双层甚至多层污染。
+  // 剥壳条件从严：仅当（trim 后）文本以注入头或开标签开头才剥，正文中间偶然夹带成对标签
+  // 的普通输入不满足开头条件，原样放行不误伤。
+  // The Vietnamese fork localizes the default directive, so both the original Chinese shell and the
+  // Vietnamese shell (`Dưới đây là đầu vào lượt này của người dùng:` + `<Đầu vào người dùng lượt này>`) are unwrapped.
+  const PLOT_USER_INPUT_SHELLS_ACU: ReadonlyArray<{ header: string; tag: string }> = [
+    { header: '以下是用户的本轮输入：', tag: '本轮用户输入' },
+    { header: 'Dưới đây là đầu vào lượt này của người dùng:', tag: 'Đầu vào người dùng lượt này' },
+  ];
+  const PLOT_USER_INPUT_UNWRAP_MAX_ACU = 10;
+
+  function escapeRegExp_ACU(text: string): string {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  /**
+   * 只剥掉完整包住输入的外壳；嵌套按配对标签识别。
+   * 外壳前后有额外输入、标签不完整或内容为空时保留原文，避免丢失用户追加内容。
+   */
+  function unwrapPlotUserInputShell_ACU(value: any): string {
+    const raw = String(value ?? '');
+    let current = raw;
+    for (let k = 0; k < PLOT_USER_INPUT_UNWRAP_MAX_ACU; k++) {
+      const head = current.trim();
+      const matchedShell = PLOT_USER_INPUT_SHELLS_ACU.find(({ header, tag }) => {
+        const afterHeader = head.startsWith(header) ? head.slice(header.length).trimStart() : head;
+        return afterHeader.startsWith(`<${tag}>`);
+      });
+      if (!matchedShell) break;
+      const openTag = `<${matchedShell.tag}>`;
+      const closeTag = `</${matchedShell.tag}>`;
+      const shell = head.startsWith(matchedShell.header)
+        ? head.slice(matchedShell.header.length).trimStart() : head;
+      let depth = 0;
+      let closingEnd = -1;
+      for (const match of shell.matchAll(new RegExp(`</?${escapeRegExp_ACU(matchedShell.tag)}>`, 'g'))) {
+        depth += match[0] === openTag ? 1 : -1;
+        if (depth === 0) {
+          closingEnd = match.index! + match[0].length;
+          break;
+        }
+      }
+      if (closingEnd !== shell.length) break;
+      const inner = shell.slice(openTag.length, closingEnd - closeTag.length);
+      if (!inner.trim()) break;
+      current = inner;
+    }
+    return current;
   }
 
   async function buildPlotSharedContext_ACU(plotSettings: Record<string, any>, userMessage: string, runtimeOptions: any = {}) {
@@ -238,9 +297,9 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
         } catch (e) { logWarn_ACU('[剧情任务] 合并表格数据失败, 剧情推进可能使用过时数据:', e); }
       }
 
-      const summaryIndexWorldbookContent = requestContext ? '' : await getSummaryIndexContentForPlot_ACU(plotSettings);
+      const summaryIndexWorldbookContent = requestContext ? '' : await getSummaryIndexContentForPlot_ACU(plotSettings, readContext);
       if (typeof summaryIndexWorldbookContent === 'string' && summaryIndexWorldbookContent.trim()) {
-        outlineTableContent = summaryIndexWorldbookContent;
+        outlineTableContent = unwrapEventOverviewShell_ACU(summaryIndexWorldbookContent);
         logDebug_ACU('[剧情推进] $5 使用世界书纪要索引条目内容');
       } else if (tableData && typeof tableData === 'object') {
         const summaryIndexResult = formatSummaryIndexForPlot_ACU(tableData);
@@ -256,16 +315,15 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
         outlineTableContent = 'Chỉ mục kỷ yếu: hiện chưa tải được dữ liệu CSDL.';
       }
     } catch (error) {
-      if (requestContext) throw error;
-      logError_ACU('[剧情推进] 生成纪要索引($5)时出错:', error);
-      outlineTableContent = '{"error": "Đã xảy ra lỗi khi tải dữ liệu bảng"}';
+      throw error;
     }
 
     const plotExcludeTags = (plotSettings.contextExcludeTags || '').trim();
     const plotExcludeRules = normalizeExcludeRules_ACU(plotSettings.contextExcludeRules, plotExcludeTags);
     const filterPlotInjectedContent = (value: any, placeholderKey: string = '') => {
       const text = value !== undefined && value !== null ? String(value) : '';
-      if (!['$1', '$5', '$6', '$7', '$8', '$9', '$U', '$C'].includes(placeholderKey)) return text;
+      // $5 为纪要索引/大纲真值槽位，不受宽泛的 contextExcludeRules 过滤，避免误杀有效纪要条目。
+      if (!['$1', '$6', '$7', '$8', '$9', '$U', '$C'].includes(placeholderKey)) return text;
       return applyExcludeRulesToText_ACU(text, { excludeRules: plotExcludeRules, excludeTags: plotExcludeTags });
     };
 
@@ -312,14 +370,14 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
         const content = await getWorldbookContentForPlot_ACU(plotSettings, userMessage, extraBaseText, {
           ...worldbookOptions,
           includeGeneratedEntries: true,
-          entryScope: (entry: any) => scopedKeys.has(`${String(entry.bookName || '').trim()}\u0000${String(entry.uid || '').trim()}`),
+          entryScope: (entry: any) => scopedKeys.has(`${String(entry.bookName || '')}\u0000${String(entry.uid || '').trim()}`),
           readContext,
           entriesByBook: index.entriesByBook,
           history: requestContext?.history,
         });
         return wrapWorldbookContext(content, '$1');
       } catch (error) {
-        if (String((error as any)?.message || '').startsWith('StrictLorebookRead:')) throw error;
+        if (isStrictLorebookReadError_ACU(error) || classifyLorebookReadError_ACU(error) !== 'unknown') throw error;
         logWarn_ACU('[剧情推进][世界书] 表名占位符解析失败，保留原 token。', {
           phase: 'table_token',
           scope: summarizePlotRuntimeScope_ACU(capturePlotRuntimeScope_ACU()),
@@ -347,7 +405,7 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
 
     const sanitizeHtml = (htmlString: string): string => {
       if (!htmlString) return '';
-      return String(htmlString)
+      return stripThinkingAndUiBlocks_ACU(String(htmlString))
         .replace(/<br\s*\/?>/gi, '\n')
         .replace(/<\/?[^>]+(>|$)/g, '')
         .replace(/&amp;/g, '&')
@@ -402,26 +460,42 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
 
     const performReplacements = (text: string, taskOverrides: Record<string, any> = {}) => {
       if (!text) return '';
-      let processed = text;
+
+      // 阶段 1：先替换模板控制变量（同时支持 {zhaohui}/{sulv1-4} 与词边界 zhaohui/sulv1-4），
+      // 在任何内容槽位注入之前完成，避免正文/世界书中的同名文本被误替换，也不残留花括号。
+      let processed = text.replace(/\{(sulv[1-4]|zhaohui)\}|\b(sulv[1-4]|zhaohui)\b/g, (_match, bracedKey, bareKey) => {
+        const key = bracedKey || bareKey;
+        const rawValue = taskOverrides[key] !== undefined ? taskOverrides[key] : replacements[key];
+        return rawValue !== undefined && rawValue !== null ? String(rawValue) : '';
+      });
 
       // 任务级世界书内容优先；若未提供则使用共享预计算值（当前为空）
       const effectiveWorldbookContent = taskOverrides.$1 !== undefined
         ? String(taskOverrides.$1)
         : worldbookContent;
-      processed = processed.replace(/(?<!\\)\$1/g, wrapWorldbookContext(effectiveWorldbookContent, '$1'));
-
       const effectiveDatabaseExcludedWorldbookContent = taskOverrides.$9 !== undefined
         ? String(taskOverrides.$9)
         : String(replacements.$9 || '');
-      processed = processed.replace(/(?<!\\)\$9/g, wrapWorldbookContext(effectiveDatabaseExcludedWorldbookContent, '$9'));
 
-      for (const key in replacements) {
-        if (key === '$9') continue;
-        const value = taskOverrides[key] !== undefined ? taskOverrides[key] : replacements[key];
-        const regex = new RegExp(escapeRegExp_ACU(key), 'g');
-        const filteredValue = filterPlotInjectedContent(value, key);
-        processed = processed.replace(regex, () => filteredValue);
-      }
+      const resolveContentSlot = (slotKey: string): string => {
+        if (slotKey === '$1') {
+          return wrapWorldbookContext(effectiveWorldbookContent, '$1');
+        }
+        if (slotKey === '$9') {
+          return wrapWorldbookContext(effectiveDatabaseExcludedWorldbookContent, '$9');
+        }
+        const rawValue = taskOverrides[slotKey] !== undefined ? taskOverrides[slotKey] : replacements[slotKey];
+        if (slotKey === '$5') {
+          const textValue = rawValue !== undefined && rawValue !== null ? String(rawValue) : '';
+          return unwrapEventOverviewShell_ACU(textValue);
+        }
+        // $8 是注入头模板的内插位，先过幂等闸剥掉滞留的旧壳，防止旧壳连同原文被再包一层；其余槽位行为不变。
+        const gatedValue = slotKey === '$8' ? unwrapPlotUserInputShell_ACU(rawValue) : rawValue;
+        return filterPlotInjectedContent(gatedValue, slotKey);
+      };
+
+      // 阶段 2：单遍回调函数注入所有内容槽位，彻底杜绝跨槽位二次替换（如世界书/用户输入含 $5、zhaohui 或 $&）。
+      processed = processed.replace(/(?<!\\)\$([156789UC])/g, (_match, suffix) => resolveContentSlot(`$${suffix}`));
       return processed;
     };
 
@@ -499,6 +573,7 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
       } catch (error) {
         if (sharedContext.requestContext) throw error;
         if (isManualPlotAbort_ACU(error)) throw error;
+        if (isStrictLorebookReadError_ACU(error) || classifyLorebookReadError_ACU(error) !== 'unknown') throw error;
         sharedContext.reportWarning?.('Xử lý đoạn prompt chưa hoàn tất, giữ lại văn bản đã xử lý và tiếp tục tác vụ.');
         logWarn_ACU('[剧情推进] 提示词段处理异常，继续任务。', {
           error: summarizePlotRuntimeError_ACU(error),
@@ -534,46 +609,59 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
     });
   }
 
+  interface PlotTagValidationFailureDiagnostics_ACU {
+    missingTags: string[];
+    unclosedTags: string[];
+    configuredTags: string[];
+  }
+
+  /**
+   * 构造标签验收失败后的定向纠偏重试消息（严格使用 user 角色，禁止 system 防止 Claude 置顶）。
+   * 仅透出配置标签名与缺失/未闭合分类，不包含任何模型原始回复或敏感接口信息。
+   */
+  function buildPlotTagRetryCorrectionMessage_ACU(diagnostics: PlotTagValidationFailureDiagnostics_ACU): { role: 'user'; content: string } {
+    const issueParts: string[] = [];
+    if (diagnostics.missingTags.length > 0) {
+      issueParts.push(`Thiếu thẻ bắt buộc: ${diagnostics.missingTags.map(tag => `<${tag}>...</${tag}>`).join(', ')}`);
+    }
+    if (diagnostics.unclosedTags.length > 0) {
+      issueParts.push(`Có thẻ chưa đóng (nghi bị cắt): ${diagnostics.unclosedTags.map(tag => `<${tag}>...</${tag}>`).join(', ')}`);
+    }
+    const exampleTag = diagnostics.missingTags[0] || diagnostics.unclosedTags[0] || diagnostics.configuredTags[0] || 'recall';
+    const requiredTagsText = diagnostics.configuredTags.map(tag => `<${tag}>...</${tag}>`).join(', ');
+    return {
+      role: 'user',
+      content: [
+        `[Sửa định dạng] Phản hồi lượt trước không đạt kiểm tra tính toàn vẹn của thẻ (${issueParts.join('; ')}).`,
+        `Hãy xuất lại nghiêm ngặt theo quy cách của tác vụ gốc, và bảo đảm mọi thẻ bắt buộc đều được đóng đầy đủ: ${requiredTagsText}.`,
+        `Nếu một thẻ hiện không có mục nào khớp, vẫn phải xuất thẻ rỗng đóng đầy đủ (ví dụ <${exampleTag}></${exampleTag}>), đừng bỏ thẻ đóng, cũng đừng chỉ viết trong phần suy nghĩ.`,
+      ].join('\n'),
+    };
+  }
+
   /** 只使用安全分类，接口响应正文、地址与凭据不进入纠错请求。 */
   function describePlotTaskApiFailure_ACU(error: unknown): string {
     const candidate = error && typeof error === 'object'
-      ? error as { status?: unknown; name?: unknown; code?: unknown } : {};
-    const status = typeof candidate.status === 'number' ? candidate.status : 0;
+      ? error as { status?: unknown; name?: unknown; code?: unknown; message?: unknown; presetName?: unknown } : {};
+    const rawMsg = typeof candidate.message === 'string' ? candidate.message.trim() : '';
+    const extractedStatusMatch = rawMsg.match(/\bHTTP\s+(\d{3})\b/i) || rawMsg.match(/API\s*请求失败[:：]\s*(\d{3})\b/);
+    const status = typeof candidate.status === 'number' && Number.isFinite(candidate.status)
+      ? candidate.status
+      : (extractedStatusMatch ? Number(extractedStatusMatch[1]) : 0);
     if (status === 401 || status === 403) return `Xác thực hoặc quyền truy cập API thất bại (HTTP ${status}).`;
     if (status === 408 || status === 504) return `Yêu cầu API hết thời gian (HTTP ${status}).`;
     if (status === 413) return 'Phần thân yêu cầu API vượt quá kích thước dịch vụ cho phép (HTTP 413).';
     if (status === 429) return 'Dịch vụ API bị giới hạn tốc độ hoặc hết hạn mức (HTTP 429).';
     if (Number.isInteger(status) && status >= 500 && status <= 599) return `Lỗi phía máy chủ API (HTTP ${status}).`;
     if (Number.isInteger(status) && status >= 400 && status <= 499) return `API đã từ chối yêu cầu (HTTP ${status}).`;
-    if (candidate.code === 'API_PRESET_UNRESOLVED') return 'Không thể phân tích preset API, chưa nhận được phản hồi hợp lệ.';
+    if (candidate.code === 'API_PRESET_UNRESOLVED' || candidate.name === 'ApiPresetUnresolvedError_ACU') {
+      const presetName = typeof candidate.presetName === 'string' ? candidate.presetName.trim() : '';
+      return presetName ? `Không phân giải được preset API「${presetName}」, không nhận được phản hồi hợp lệ.` : 'Không thể phân tích preset API, chưa nhận được phản hồi hợp lệ.';
+    }
     if (candidate.name === 'TimeoutError') return 'Yêu cầu API hết thời gian, chưa nhận được phản hồi hợp lệ.';
-    if (candidate.name === 'AbortError') return 'Yêu cầu API bị ngắt từ phía thượng nguồn, chưa nhận được phản hồi hợp lệ.';
+    if (candidate.name === 'AbortError') return 'Yêu cầu API bị hủy (dừng tạo, đổi cuộc trò chuyện hoặc host hủy), không nhận được phản hồi hợp lệ.';
     if (candidate.name === 'TypeError') return 'Yêu cầu API gặp lỗi mạng hoặc truyền tải, chưa nhận được phản hồi hợp lệ.';
     return 'Gọi API thất bại, chưa nhận được phản hồi hợp lệ; nguyên nhân cụ thể chưa được xác nhận.';
-  }
-
-  type PlotTaskRetryFailure_ACU =
-    | { kind: 'empty_response' }
-    | { kind: 'too_short'; actualLength: number; minLength: number }
-    | { kind: 'missing_tags'; tags: string[] }
-    | { kind: 'extraction_error' }
-    | { kind: 'api_error'; reason: string };
-
-  function buildPlotTaskRetryFeedback_ACU(failure: PlotTaskRetryFailure_ACU): string {
-    switch (failure.kind) {
-      case 'empty_response':
-        return 'Nguyên nhân thất bại: lượt trước không trả về văn bản không rỗng.\nYêu cầu sửa: xuất lại toàn bộ kết quả của tác vụ này, đừng chỉ xuất khoảng trắng; nếu đã cấu hình thẻ trích xuất thì phải đóng đầy đủ ít nhất một cặp.';
-      case 'too_short':
-        return `Nguyên nhân thất bại: phản hồi lượt trước không đủ độ dài, thực tế ${failure.actualLength}, yêu cầu tối thiểu ${failure.minLength}(tính theo độ dài chuỗi).\nYêu cầu sửa: bổ sung nội dung cần thiết trong phạm vi tác vụ gốc và tài liệu sẵn có, phản hồi đầy đủ phải đạt ít nhất ${failure.minLength}; đừng lặp văn bản để cho đủ độ dài, cũng đừng bịa ký ức hay sự thật.`;
-      case 'missing_tags': {
-        const examples = failure.tags.map(tag => `<${tag}></${tag}>`).join(', ');
-        return `Nguyên nhân thất bại: lượt trước không trích xuất được thẻ cấu hình nào được đóng đầy đủ (tùy chọn: ${failure.tags.join(', ')}).\nYêu cầu sửa: xuất lại toàn bộ kết quả, đóng đầy đủ ít nhất một cặp thẻ cấu hình, ví dụ tùy chọn: ${examples}; không cần bổ sung tất cả thẻ cấu hình, đừng chỉ viết thêm mảnh vụn. Nếu tác vụ gốc cho phép truy hồi rỗng và thực sự không có ký ức hay tài liệu khả dụng, hãy giữ thẻ rỗng đã đóng tương ứng, không bỏ thẻ, không bịa nội dung; yêu cầu độ dài tối thiểu ban đầu vẫn phải được đáp ứng.`;
-      }
-      case 'extraction_error':
-        return 'Nguyên nhân thất bại: việc trích xuất thẻ của phản hồi lượt trước gặp lỗi, kết quả không qua nghiệm thu.\nYêu cầu sửa: xuất lại toàn bộ kết quả; nếu đã cấu hình thẻ trích xuất thì phải đóng đầy đủ ít nhất một cặp, đừng chỉ trả về lời giải thích hoặc mảnh vụn viết tiếp; không cần và cũng không thể sửa bộ trích xuất bằng cách bịa nội dung.';
-      case 'api_error':
-        return `Nguyên nhân thất bại: ${failure.reason}\nYêu cầu xử lý: đây là sự cố yêu cầu hoặc dịch vụ, không phải nội dung phản hồi không qua nghiệm thu; các vấn đề xác thực, hạn mức, cấu hình và dịch vụ cần bên gọi xử lý, không thể giải quyết bằng cách sửa nội dung tác vụ. Lần này vẫn trả lời đầy đủ theo tác vụ gốc và tài liệu sẵn có, đừng đưa lỗi giao diện vào cốt truyện hoặc ký ức.`;
-    }
   }
 
   async function executeSinglePlotTask_ACU(task: Record<string, any>, sharedContext: Record<string, any>, runtimeOptions: any = {}) {
@@ -622,6 +710,8 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
         agentGreenlights: taskAgentGreenlights,
         readContext: sharedContext.worldbookReadContext,
         history: sharedContext.requestContext?.history,
+        nativeWorldbookState: sharedContext.agentWorldbookNativeFallback === true,
+        onAgentFailure: sharedContext.recoverAgentWorldbookFailure,
       } as const;
       const worldbookReads = await Promise.allSettled([
         getWorldbookContentForPlot_ACU(sharedContext.plotSettings, sharedContext.userMessage, worldbookTriggerText, taskWorldbookOptions),
@@ -657,14 +747,7 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
         taskWorldbookOptions,
       );
     } catch (wbError) {
-      if (sharedContext.requestContext) throw wbError;
-      if (isManualPlotAbort_ACU(wbError)) throw wbError;
-      sharedContext.reportWarning?.(`Tác vụ「${taskLabel}」xử lý Sổ thế giới thất bại, tiếp tục với tài liệu đã lấy được.`);
-      logWarn_ACU(`[剧情推进] [任务:${taskLabel}] 世界书处理失败，继续 AI 调用。`, {
-        phase: 'strict_worldbook_read',
-        runId: sharedContext.worldbookReadContext?.runId || '',
-        error: summarizeStrictLorebookReadError_ACU(wbError) || summarizePlotRuntimeError_ACU(wbError),
-      });
+      throw wbError;
     }
 
     // 构建任务级共享上下文：覆盖 $1/$9 替换值，并在 EJS 前解析表名占位符。
@@ -696,13 +779,16 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
 
       let rawResponse = '';
       let lastErrorMessage = '';
+      let lastApiError: unknown = null;
       let acceptedTagExtraction: ReturnType<typeof extractPlotTagsFromResponse_ACU> | null = null;
+      let lastTagFailureDiagnostics: PlotTagValidationFailureDiagnostics_ACU | null = null;
       let apiSucceeded = false;
       let lastAttemptApiFailed = false;
-      let retryFeedback = '';
+      let attemptsUsed = 0;
 
       for (let attemptIndex = 0; attemptIndex < maxRetries; attemptIndex++) {
         checkCurrent();
+        attemptsUsed = attemptIndex + 1;
 
         const effectivePlotApiPreset = requestContext
           ? requestContext.resolveTaskApiPreset(normalizedTask)
@@ -711,15 +797,15 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
           planningGuard_ACU.ignoreNextGenerationEndedCount++;
         }
 
+        const attemptMessages = lastTagFailureDiagnostics
+          ? [...messages, buildPlotTagRetryCorrectionMessage_ACU(lastTagFailureDiagnostics)]
+          : messages;
+        lastTagFailureDiagnostics = null;
+
         let tempMessage = null;
         let apiFailed = false;
-        // 原始任务消息不变，每次只追加上一轮的纠错说明，避免累计旧原因。
-        const attemptMessages = retryFeedback
-          ? [...messages, {
-            role: 'system',
-            content: `【Hướng dẫn sửa lỗi khi thử lại tác vụ này】\nĐây là lần thử thứ ${attemptIndex + 1}/${maxRetries}.\n${retryFeedback}`,
-          }]
-          : messages;
+        let shouldStopRetryingApi = false;
+        // 标签验收失败的重试轮次附带 user 角色定向纠偏提示；API/非标签类重试沿用原任务消息。
         try {
           logDebug_ACU(`[剧情推进] [阶段:${taskStage}] [任务:${taskLabel}] 使用任务级API预设: ${effectivePlotApiPreset || '当前配置'}`);
           tempMessage = requestContext
@@ -729,33 +815,50 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
           if (requestContext) requestContext.assertCurrent();
           if (isManualPlotAbort_ACU(apiCallError)) throw apiCallError;
           apiFailed = true;
+          lastApiError = apiCallError;
           lastErrorMessage = describePlotTaskApiFailure_ACU(apiCallError);
-          retryFeedback = buildPlotTaskRetryFeedback_ACU({ kind: 'api_error', reason: lastErrorMessage });
           logWarn_ACU(`[剧情推进] [阶段:${taskStage}] [任务:${taskLabel}] 第 ${attemptIndex + 1} 次API调用失败:`, lastErrorMessage);
+          if (isApiPresetUnresolvedError_ACU(apiCallError) || !isRetryableAiRequestError_ACU(apiCallError)) {
+            shouldStopRetryingApi = true;
+          }
         }
 
         checkCurrent();
 
         lastAttemptApiFailed = apiFailed;
+        if (apiFailed && shouldStopRetryingApi) {
+          break;
+        }
         if (!apiFailed) {
           rawResponse = typeof tempMessage === 'string' ? tempMessage : '';
           acceptedTagExtraction = null;
           try {
             if (!rawResponse.trim()) {
               lastErrorMessage = 'Phản hồi của tác vụ trống.';
-              retryFeedback = buildPlotTaskRetryFeedback_ACU({ kind: 'empty_response' });
             } else if (rawResponse.length < minLength) {
               lastErrorMessage = `Phản hồi của tác vụ không đủ độ dài (${rawResponse.length}/${minLength}).`;
-              retryFeedback = buildPlotTaskRetryFeedback_ACU({ kind: 'too_short', actualLength: rawResponse.length, minLength });
             } else {
               const extraction = extractPlotTagsFromResponse_ACU(rawResponse, normalizedTask.extractTags, normalizedTask.extractInjectTags);
-              const configuredTags = [...new Set(`${normalizedTask.extractTags || ''},${normalizedTask.extractInjectTags || ''}`
-                .split(',').map(tag => tag.trim().toLowerCase()).filter(Boolean))];
-              const extractedTagNames = new Set(Object.keys(extraction.extractedTags).map(tag => tag.toLowerCase()));
-              const hasCompleteTag = configuredTags.some(tag => extractedTagNames.has(tag));
-              if (configuredTags.length > 0 && !hasCompleteTag) {
-                lastErrorMessage = `Phản hồi của tác vụ không chứa thẻ cấu hình nào được đóng đầy đủ (tùy chọn: ${configuredTags.join(', ')}).`;
-                retryFeedback = buildPlotTaskRetryFeedback_ACU({ kind: 'missing_tags', tags: configuredTags });
+              const configuredTagList = parseTagList_ACU([
+                normalizedTask.extractInjectTags || '',
+                normalizedTask.extractTags || '',
+              ]);
+              const extractedTagNames = new Set(Object.keys(extraction.extractedTags || {}).map(tag => tag.toLowerCase()));
+              const allTagsComplete = configuredTagList.every(tag => extractedTagNames.has(tag.toLowerCase()));
+              if (configuredTagList.length > 0 && !allTagsComplete) {
+                const inspection = inspectPlotTagExtraction_ACU(rawResponse, configuredTagList);
+                const unclosedLowerSet = new Set((inspection?.unclosedTags || []).map(tag => tag.toLowerCase()));
+                const missingTags = configuredTagList.filter(tag => !extractedTagNames.has(tag.toLowerCase()) && !unclosedLowerSet.has(tag.toLowerCase()));
+                const unclosedTags = configuredTagList.filter(tag => !extractedTagNames.has(tag.toLowerCase()) && unclosedLowerSet.has(tag.toLowerCase()));
+                const detailParts: string[] = [];
+                if (missingTags.length > 0) detailParts.push(`thiếu thẻ [${missingTags.join(', ')}]`);
+                if (unclosedTags.length > 0) detailParts.push(`thẻ chưa đóng (nghi bị cắt) [${unclosedTags.join(', ')}]`);
+                lastErrorMessage = `Thẻ trong phản hồi tác vụ không đầy đủ: ${detailParts.join('; ')}.`;
+                lastTagFailureDiagnostics = {
+                  missingTags,
+                  unclosedTags,
+                  configuredTags: configuredTagList,
+                };
               } else {
                 acceptedTagExtraction = extraction;
                 apiSucceeded = true;
@@ -764,7 +867,6 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
           } catch (error) {
             if (isManualPlotAbort_ACU(error)) throw error;
             lastErrorMessage = 'Trích xuất thẻ từ phản hồi của tác vụ thất bại.';
-            retryFeedback = buildPlotTaskRetryFeedback_ACU({ kind: 'extraction_error' });
           }
           if (apiSucceeded) break;
           sharedContext.reportWarning?.(`Tác vụ「${taskLabel}」: lần phản hồi thứ ${attemptIndex + 1} không qua nghiệm thu: ${lastErrorMessage}`);
@@ -777,6 +879,27 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
       }
 
       if (!apiSucceeded) {
+        if (lastAttemptApiFailed) {
+          const apiDetail = lastErrorMessage || 'Gọi API thất bại và đã hết số lần thử lại.';
+          logError_ACU(
+            `[剧情推进] [阶段:${taskStage}] [任务:${taskLabel}] gọi API thất bại (đã thử ${attemptsUsed}/${maxRetries} lần): ${apiDetail}`,
+            lastApiError ?? undefined,
+          );
+          return {
+            taskId: normalizedTask.id,
+            taskName: taskLabel,
+            success: false,
+            rawResponse: '',
+            extractedTags: {},
+            injectedFragments: [] as any[],
+            error: apiDetail,
+            apiRetriesExhausted: true,
+            validationRetriesExhausted: false,
+            attempts: attemptsUsed,
+            stage: taskStage,
+            order: normalizedTask.order ?? 0,
+          };
+        }
         return {
           taskId: normalizedTask.id,
           taskName: taskLabel,
@@ -784,9 +907,10 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
           rawResponse: '',
           extractedTags: {},
           injectedFragments: [] as any[],
-          error: lastAttemptApiFailed ? 'Gọi API thất bại và đã hết số lần thử lại.' : `Phản hồi của tác vụ không qua nghiệm thu và đã hết số lần thử lại: ${lastErrorMessage}`,
-          apiRetriesExhausted: lastAttemptApiFailed,
-          validationRetriesExhausted: !lastAttemptApiFailed,
+          error: `Phản hồi của tác vụ không qua nghiệm thu và đã hết số lần thử lại: ${lastErrorMessage}`,
+          apiRetriesExhausted: false,
+          validationRetriesExhausted: true,
+          attempts: attemptsUsed,
           stage: taskStage,
           order: normalizedTask.order ?? 0,
         };
@@ -814,6 +938,7 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
     } catch (error) {
       if (requestContext) throw error;
       if (isManualPlotAbort_ACU(error)) throw error;
+      if (['scope_changed', 'aborted'].includes(classifyLorebookReadError_ACU(error))) throw error;
       if (isStrictLorebookReadError_ACU(error) || String((error as any)?.message || '').startsWith('StrictLorebookRead:')) {
         sharedContext.reportWarning?.(`Tác vụ「${taskLabel}」xử lý prompt thất bại, tiếp tục các tác vụ sau.`);
         logWarn_ACU(`[剧情推进] [任务:${taskLabel}] 提示词处理失败，继续后续任务。`, {
@@ -893,19 +1018,7 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
     let agentDecisionPromise: Promise<AgentDecisionResult_ACU> | null = null;
     try {
       if (!requestContext) {
-      _set_pendingFinalGenerationGreenlights_ACU([]);
-      try {
-        const clearGreenlightsOutcome = await clearFinalGenerationGreenlights_ACU(worldbookReadContext);
-        checkPlotAbortRequested_ACU();
-        if (clearGreenlightsOutcome.status === 'failed') {
-          reportWarning('Dọn dẹp đèn xanh Sổ thế giới chưa hoàn tất, tiếp tục tác vụ cốt truyện.');
-        } else if (clearGreenlightsOutcome.status === 'isolated_stale' && clearGreenlightsOutcome.staleBookNames.length > 0) {
-          reportWarning('Một số Sổ thế giới đã mất hiệu lực, dùng tài liệu còn lại để tiếp tục tác vụ cốt truyện.');
-        }
-      } catch (error) {
-        if (isManualPlotAbort_ACU(error)) throw error;
-        reportWarning('Dọn dẹp đèn xanh Sổ thế giới gặp lỗi, tiếp tục tác vụ cốt truyện.');
-      }
+        _set_pendingFinalGenerationGreenlights_ACU([]);
       }
 
       ensurePlotTasksCompat_ACU(plotSettings, { syncLegacy: true });
@@ -932,14 +1045,50 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
       sharedContext.reportWarning = reportWarning;
     checkCurrent();
 
-    const agentAvailability = await resolveAgentWorldbookFilterAvailability_ACU(worldbookReadContext).catch((error): { available: false; control: null } => {
-      if (requestContext) throw error;
+    let agentFailureRecovered = false;
+    const agentRuntimeRevision = getAgentWorldbookRuntimeRevision_ACU();
+    const assertAgentScopeCurrent = () => {
+      checkCurrent();
+      if (!worldbookReadContext.isActive?.()) throw new Error('TaskAbortedByUser');
+    };
+    const initialFinalPromptEntryCount = requestContext?.finalPromptEntries.length ?? 0;
+    async function recoverAgentFailure_ACU(phase: string, error: unknown): Promise<void> {
+      checkCurrent();
       if (isManualPlotAbort_ACU(error)) throw error;
-      reportWarning('Đọc trạng thái Agent Sổ thế giới thất bại, tiếp tục tác vụ cốt truyện thông thường.');
-      return { available: false, control: null };
-    });
-    const agentWorldbookControl = agentAvailability.available ? agentAvailability.control : null;
+      if (['aborted', 'scope_changed'].includes(classifyLorebookReadError_ACU(error))) throw error;
+      if (agentFailureRecovered) return;
+      agentFailureRecovered = true;
+      sharedContext.forceNormalWorldbook = true;
+      sharedContext.agentWorldbookNativeFallback = true;
+      sharedContext.agentDecision = undefined;
+      worldbookReadContext.bookEntriesPromises.clear();
+      if (requestContext) {
+        requestContext.finalPromptEntries.length = initialFinalPromptEntryCount;
+        logError_ACU('[Agent世界书] 请求内世界书处理失败，使用原始世界书视图。', { phase, error: summarizePlotRuntimeError_ACU(error) });
+        try { reportWarning('Agent xử lý sổ thế giới thất bại, lượt này dùng góc nhìn sổ thế giới gốc; cốt truyện bình thường vẫn tiếp tục.'); } catch { /* 通知不影响剧情。 */ }
+        return;
+      }
+      _set_pendingFinalGenerationGreenlights_ACU([]);
+      await recoverAgentWorldbookAfterFailure_ACU(error, {
+        phase, assertCurrent: assertAgentScopeCurrent,
+        reportWarning, expectedRevision: agentRuntimeRevision,
+      });
+      worldbookReadContext.bookEntriesPromises.clear();
+    }
+    sharedContext.recoverAgentWorldbookFailure = (error: unknown) => recoverAgentFailure_ACU('read_pre_takeover_snapshot', error);
+
+    let agentAvailability: AgentWorldbookFilterAvailability_ACU | null = null;
+    if (isAgentWorldbookRuntimeEnabled_ACU()) {
+      try {
+        agentAvailability = await resolveAgentWorldbookFilterAvailability_ACU(worldbookReadContext);
+        checkCurrent();
+      } catch (error) {
+        await recoverAgentFailure_ACU('resolve_availability', error);
+      }
+    }
+    let agentWorldbookControl = agentAvailability?.available ? agentAvailability.control : null;
     if (requestContext && agentWorldbookControl && 'bookNames' in agentAvailability) {
+      try {
       const read = await getLorebookEntriesStrict_ACU(agentAvailability.bookNames, {
         source: 'plot_runtime', validationPolicy: 'trusted_direct',
         runId: worldbookReadContext.runId, context: worldbookReadContext,
@@ -949,6 +1098,10 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
       for (const [bookName, entries] of Object.entries(read.entriesByBook)) {
         requestContext.finalPromptEntries.push(...entries.filter(isAgentControlledFinalPromptWorldbookEntry_ACU)
           .map(entry => ({ ...entry, bookName })));
+      }
+      } catch (error) {
+        await recoverAgentFailure_ACU('read_final_prompt_entries', error);
+        agentWorldbookControl = null;
       }
     }
     const effectivePlotSettings = agentWorldbookControl
@@ -966,55 +1119,70 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
 
     async function applyAgentFinalGreenlights_ACU(agentDecision: AgentDecisionResult_ACU): Promise<void> {
       checkCurrent();
-      agentActive = agentDecision.active === true;
-      finalGenerationGreenlights = agentDecision.active === true && Array.isArray(agentDecision.finalGenerationGreenlights)
-        ? agentDecision.finalGenerationGreenlights
-        : [];
-      if (requestContext) return;
-      _set_pendingFinalGenerationGreenlights_ACU(finalGenerationGreenlights);
-      if (agentDecision.active === true) {
-        const written = await writeFinalGenerationGreenlights_ACU(finalGenerationGreenlights).catch((error): false => {
-          if (isManualPlotAbort_ACU(error)) throw error;
-          reportWarning('Ghi đèn xanh Sổ thế giới cho nội dung chính gặp lỗi, giữ kết quả cốt truyện và tiếp tục.');
-          logWarn_ACU('[剧情推进] 正文世界书绿灯写入异常，继续剧情任务。', {
-            error: summarizePlotRuntimeError_ACU(error),
-          });
-          return false;
+      if (agentDecision.active !== true || !Array.isArray(agentDecision.finalGenerationGreenlights)) {
+        agentActive = false;
+        finalGenerationGreenlights = [];
+        if (!agentFailureRecovered) await recoverAgentFailure_ACU('agent_decision', { category: 'decision_incomplete' });
+        return;
+      }
+      if (agentFailureRecovered) return;
+      if (requestContext) {
+        agentActive = true;
+        finalGenerationGreenlights = agentDecision.finalGenerationGreenlights;
+        return;
+      }
+      try {
+        const applied = await writeFinalGenerationGreenlights_ACU(agentDecision.finalGenerationGreenlights, {
+          assertCurrent: assertAgentScopeCurrent,
+          expectedRevision: agentRuntimeRevision,
         });
-        if (!written && finalGenerationGreenlights.length > 0) {
-          // 写入未生效时放行条目在世界书里仍是禁用态，原生注入不会包含它们；
-          // 生成不阻断（缺内容比漏内容安全），但必须可观测。
-          logWarn_ACU('[剧情推进] Agent 正文绿灯写入未生效，放行条目可能缺失于正文提示词。', {
-            greenlights: finalGenerationGreenlights.map(ref => `${ref?.bookName ?? ''}#${ref?.uid ?? ''}`),
-          });
-        }
+        checkCurrent();
+        if (!applied) throw Object.assign(new Error('AgentSelectionNotApplied'), { category: 'selection_not_applied' });
+        agentActive = true;
+        finalGenerationGreenlights = agentDecision.finalGenerationGreenlights;
+        setAgentWorldbookNativeFallback_ACU(false);
+        worldbookReadContext.bookEntriesPromises.clear();
+        _set_pendingFinalGenerationGreenlights_ACU(finalGenerationGreenlights);
+      } catch (error) {
+        agentActive = false;
+        finalGenerationGreenlights = [];
+        await recoverAgentFailure_ACU('apply_selection', error);
+      }
+    }
+
+    async function resolveAgentDecision_ACU(requireTaskPlan: boolean): Promise<AgentDecisionResult_ACU> {
+      try {
+        const decision = await runAgentDecisionForPlot_ACU({
+          plotSettings: effectivePlotSettings,
+          agentWorldbookControl,
+          userMessage,
+          sharedContext,
+          enabledTasks,
+          requireCompleteDecision: true,
+          ...(requireTaskPlan ? {} : { requireTaskPlan: false }),
+        });
+        checkCurrent();
+        return decision;
+      } catch (error) {
+        await recoverAgentFailure_ACU('agent_decision', error);
+        return { active: false, fallbackReason: 'agent_error_recovered', taskPlan: [], plotGreenlights: {}, finalGenerationGreenlights: [], effectiveTasks: enabledTasks };
       }
     }
 
     if (agentWorldbookControl && agentExecutionMode === 'concurrent') {
       sharedContext.forceNormalWorldbook = true;
-      agentDecisionPromise = runAgentDecisionForPlot_ACU({
-        plotSettings: effectivePlotSettings,
-        agentWorldbookControl,
-        userMessage,
-        sharedContext,
-        enabledTasks,
-        requireTaskPlan: false,
-      });
+      agentDecisionPromise = resolveAgentDecision_ACU(false);
       // 立即观察拒绝，最终仍由本轮等待并处理，不让提前失败成为未处理 rejection。
       void agentDecisionPromise.catch((): undefined => undefined);
     } else if (agentWorldbookControl) {
-      const agentDecision: AgentDecisionResult_ACU = await runAgentDecisionForPlot_ACU({
-        plotSettings: effectivePlotSettings,
-        agentWorldbookControl,
-        userMessage,
-        sharedContext,
-        enabledTasks,
-      });
+      const agentDecision = await resolveAgentDecision_ACU(true);
       sharedContext.agentDecision = agentDecision;
       await applyAgentFinalGreenlights_ACU(agentDecision);
-      if (agentDecision.active === true) {
+      if (agentActive) {
         enabledTasks = Array.isArray(agentDecision.effectiveTasks) ? agentDecision.effectiveTasks : [];
+      } else {
+        sharedContext.agentDecision = undefined;
+        sharedContext.forceNormalWorldbook = true;
       }
     }
 
@@ -1079,13 +1247,41 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
       if (stageFailedResults.length > 0) {
         stageFailedResults.forEach((result: any) => {
           logWarn_ACU(
-            `[剧情推进] [阶段:${result.stage ?? stageGroup.stage}] [任务:${result.taskName || result.taskId || '未命名任务'}] 未产出有效结果: ${result.error || '未知错误'}`,
+            `[剧情推进] [阶段:${result.stage ?? stageGroup.stage}] [任务:${result.taskName || result.taskId || 'Tác vụ chưa đặt tên'}] không tạo ra kết quả hợp lệ: ${result.error || 'Lỗi không xác định'}`,
           );
+        });
+      }
+      const validationFailures = stageFailedResults.filter((result: any) => result.validationRetriesExhausted === true);
+      if (validationFailures.length > 0) {
+        logError_ACU('[剧情推进] 任务回复验收重试耗尽，本轮剧情推进失败。', {
+          stage: stageGroup.stage,
+          tasks: validationFailures.map((result: any) => ({
+            taskId: result.taskId,
+            taskName: result.taskName,
+            attempts: result.attempts,
+            reason: result.error,
+          })),
         });
       }
       const exhaustedTasks = stageFailedResults.filter((result: any) => result.apiRetriesExhausted === true);
       if (stageFailedResults.length > 0) {
         const failedTaskNames = stageFailedResults.map((result: any) => result.taskName || result.taskId || 'Tác vụ chưa đặt tên').join(', ');
+        let stageErrorMessage: string;
+        if (exhaustedTasks.length > 0) {
+          const lastReason = exhaustedTasks
+            .map((result: any) => String(result.error || '').trim().replace(/[.。]+$/, ''))
+            .filter(Boolean)
+            .join('；') || 'Gọi API thất bại';
+          stageErrorMessage = `Đẩy cốt truyện gọi API thất bại (${failedTaskNames}): ${lastReason}, các giai đoạn sau và việc gửi nội dung chính đã dừng.`;
+        } else if (validationFailures.length > 0) {
+          stageErrorMessage = `Tác vụ cốt truyện không qua nghiệm thu (${failedTaskNames}), các giai đoạn sau và việc gửi nội dung chính đã dừng.`;
+        } else {
+          const otherReasons = stageFailedResults
+            .map((result: any) => String(result.error || '').trim().replace(/[.。]+$/, ''))
+            .filter(Boolean)
+            .join('; ');
+          stageErrorMessage = `Tác vụ cốt truyện chạy thất bại (${failedTaskNames})${otherReasons ? `: ${otherReasons}` : ''}, các giai đoạn sau và việc gửi nội dung chính đã dừng.`;
+        }
         return {
           finalMessage: null as string | null,
           successfulResults,
@@ -1095,7 +1291,7 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
           abortedByStageFailure: true,
           apiRetriesExhausted: exhaustedTasks.length > 0,
           failedStage: stageGroup.stage,
-          errorMessage: `Tác vụ cốt truyện không qua nghiệm thu (${failedTaskNames}), các giai đoạn sau và việc gửi nội dung chính đã dừng.`,
+          errorMessage: stageErrorMessage,
         };
       }
 
@@ -1304,7 +1500,7 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
             error: summarizePlotRuntimeError_ACU(error),
           });
           throw createStrictLorebookReadError_ACU({
-            status: error instanceof CharacterLorebookScopeChangedError_ACU ? 'scope_changed' : 'read_failed',
+            status: error instanceof CharacterLorebookScopeChangedError_ACU || classifyLorebookReadError_ACU(error) === 'scope_changed' ? 'scope_changed' : 'read_failed',
             source: 'plot_runtime',
             validationPolicy: 'trusted_direct',
             runId: worldbookOptions.readContext?.runId || '',
@@ -1352,10 +1548,13 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
         entriesByBook = strictRead.entriesByBook;
       }
       const agentGreenlightKeySet = new Set(worldbookOptions.agentGreenlights
-        .map(ref => `${String(ref?.bookName || '').trim()}\u0000${String(ref?.uid || '').trim()}`)
+        .map(ref => `${String(ref?.bookName || '')}\u0000${String(ref?.uid || '').trim()}`)
         .filter(key => !key.startsWith('\u0000') && !key.endsWith('\u0000')));
       const isAgentControlledWorldbook = worldbookOptions.agentMode === 'agent-controlled';
-      const entryStateView = isAgentControlledWorldbook ? 'live' : 'pre_takeover';
+      const useNativeState = worldbookOptions.nativeWorldbookState === true
+        || (!worldbookOptions.history && isAgentWorldbookNativeFallback_ACU())
+        || !isAgentWorldbookRuntimeEnabled_ACU();
+      let entryStateView: 'live' | 'pre_takeover' = isAgentControlledWorldbook || useNativeState ? 'live' : 'pre_takeover';
       let entryStateSnapshot;
       let entryStateSnapshotSignature = '';
       if (entryStateView === 'pre_takeover') {
@@ -1365,12 +1564,20 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
           entryStateSnapshot = resolvedSnapshot.snapshot;
           entryStateSnapshotSignature = resolvedSnapshot.expectedSignature;
         } catch (error) {
-          if (worldbookOptions.history !== undefined) throw error;
-          logWarn_ACU('[剧情推进] 无法读取 Agent 世界书接管快照，普通剧情世界书将使用 live 状态。', {
-            phase: 'read_pre_takeover_snapshot',
-            scope: summarizePlotRuntimeScope_ACU(capturePlotRuntimeScope_ACU()),
-            error: summarizePlotRuntimeError_ACU(error),
-          });
+          if (isManualPlotAbort_ACU(error)
+            || ['aborted', 'scope_changed'].includes(classifyLorebookReadError_ACU(error))) throw error;
+          if (worldbookOptions.onAgentFailure) {
+            await worldbookOptions.onAgentFailure(error);
+          } else {
+            logError_ACU('[Agent世界书] 接管视图读取失败，使用原生世界书视图。', {
+              phase: 'read_pre_takeover_snapshot', error: summarizePlotRuntimeError_ACU(error),
+            });
+          }
+          entryStateView = 'live';
+          if (worldbookOptions.readContext) {
+            worldbookOptions.readContext.bookEntriesPromises.clear();
+            entriesByBook = undefined;
+          }
         }
       }
 
@@ -1389,7 +1596,7 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
         includeGeneratedEntries: worldbookOptions.includeGeneratedEntries,
         includeEntry: (entry: any) => {
           const normalizedComment = entry.normalizedComment || '';
-          const isAgentGreenlight = agentGreenlightKeySet.has(`${String(entry.bookName || '').trim()}\u0000${String(entry.uid || '').trim()}`);
+          const isAgentGreenlight = agentGreenlightKeySet.has(`${String(entry.bookName || '')}\u0000${String(entry.uid || '').trim()}`);
           if (isAgentGreenlight) return true;
           const isOutlineEntry = normalizedComment.startsWith('TavernDB-ACU-OutlineTable');
           const isSummaryIndexEntry = startsWithSummaryIndexEntryComment_ACU(normalizedComment);
@@ -1415,7 +1622,7 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
             isSummaryEntryComment_ACU(normalizedComment) ||
             isSmallSummaryEntryComment_ACU(normalizedComment) ||
             isPersonEntryComment_ACU(normalizedComment);
-          const isAgentGreenlight = agentGreenlightKeySet.has(`${String(entry.bookName || '').trim()}\u0000${String(entry.uid || '').trim()}`);
+          const isAgentGreenlight = agentGreenlightKeySet.has(`${String(entry.bookName || '')}\u0000${String(entry.uid || '').trim()}`);
           if (isAgentGreenlight) return true;
           if (isAgentControlledWorldbook && isAgentControlledWorldbookEntryForPlot_ACU(entry)) return false;
           if (!isAgentControlledWorldbook && entry?._acuPreTakeoverSnapshotHit === true && entry.enabled !== false) return true;
@@ -1427,7 +1634,7 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
           return list.includes(entry.uid);
         },
         forceIncludeEntry: (entry: any) => {
-          return agentGreenlightKeySet.has(`${String(entry.bookName || '').trim()}\u0000${String(entry.uid || '').trim()}`);
+          return agentGreenlightKeySet.has(`${String(entry.bookName || '')}\u0000${String(entry.uid || '').trim()}`);
         },
         onEntriesFiltered: (entries: any[]) => {
           logDebug_ACU('[剧情推进] 过滤后的条目总数:', entries.length);
@@ -1446,7 +1653,7 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
         scope: summarizePlotRuntimeScope_ACU(capturePlotRuntimeScope_ACU()),
         error: summarizePlotRuntimeError_ACU(error),
       });
-      return '';
+      throw error;
     }
   }
 
@@ -1461,7 +1668,7 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
       bookNames = await resolveCharacterLorebookNamesStable_ACU();
     }
 
-    return [...new Set((Array.isArray(bookNames) ? bookNames : []).filter(Boolean).map(name => String(name).trim()).filter(Boolean))];
+    return [...new Set<string>((Array.isArray(bookNames) ? bookNames : []).filter((name): name is string => typeof name === 'string' && !!name.trim()))];
   }
 
   /**
@@ -1532,7 +1739,7 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
     }
 
     const agentGreenlightKeySet = new Set((Array.isArray(agentGreenlights) ? agentGreenlights : [])
-      .map(ref => `${String(ref?.bookName || '').trim()}\u0000${String(ref?.uid || '').trim()}`)
+      .map(ref => `${String(ref?.bookName || '')}\u0000${String(ref?.uid || '').trim()}`)
       .filter(key => !key.startsWith('\u0000') && !key.endsWith('\u0000')));
     if (agentGreenlightKeySet.size === 0) return [];
 
@@ -1557,13 +1764,13 @@ import { isPersonEntryComment_ACU, isSmallSummaryEntryComment_ACU, isSummaryEntr
         baseScanText: '',
         includeConstantEntriesInBaseScan: false,
         includeEntry: (entry: any) => {
-          return agentGreenlightKeySet.has(`${String(entry.bookName || '').trim()}\u0000${String(entry.uid || '').trim()}`);
+          return agentGreenlightKeySet.has(`${String(entry.bookName || '')}\u0000${String(entry.uid || '').trim()}`);
         },
         isSelected: (entry: any) => {
-          return agentGreenlightKeySet.has(`${String(entry.bookName || '').trim()}\u0000${String(entry.uid || '').trim()}`);
+          return agentGreenlightKeySet.has(`${String(entry.bookName || '')}\u0000${String(entry.uid || '').trim()}`);
         },
         forceIncludeEntry: (entry: any) => {
-          return agentGreenlightKeySet.has(`${String(entry.bookName || '').trim()}\u0000${String(entry.uid || '').trim()}`);
+          return agentGreenlightKeySet.has(`${String(entry.bookName || '')}\u0000${String(entry.uid || '').trim()}`);
         },
         onEntriesFiltered: (entries: any[]) => {
           logDebug_ACU('[剧情推进][Agent正文绿灯] Agent 放行条目候选数量:', entries.length);

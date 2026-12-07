@@ -13,6 +13,7 @@ import { applyZeroLayerBridgeCommand_ACU, type ZeroLayerBridgeCommand_ACU } from
 import { assertBridgeSource_ACU } from './bridge-source';
 import { applyZeroLayerBranchCommand_ACU, type ZeroLayerBranchCommand_ACU } from './branch-command';
 import { abandonZeroLayerTurn_ACU, suspendZeroLayerEnvelope_ACU } from './lifecycle-command';
+import { assertZeroLayerFeatureEnabled_ACU } from './feature-policy';
 
 export type ZeroLayerCommand_ACU =
   | { type: 'initialize'; apiPresetName: string }
@@ -27,7 +28,8 @@ export type ZeroLayerCommand_ACU =
   | { type: 'prepare-plot'; turnId: string; attemptId: string; candidate: ZeroLayerPlotCandidate_ACU;
       receipt: ZeroLayerEffectReceipt_ACU }
   | { type: 'record-effect'; turnId: string; attemptId: string; receipt: ZeroLayerEffectReceipt_ACU;
-      userData?: Record<string, unknown>; assistantData?: Record<string, unknown> }
+      userData?: Record<string, unknown>; assistantData?: Record<string, unknown>;
+      tableBackfillStatus?: 'pending' | 'settled' | 'skipped' }
   | ZeroLayerCheckpointCommand_ACU
   | ZeroLayerBridgeCommand_ACU
   | ZeroLayerBranchCommand_ACU;
@@ -76,6 +78,9 @@ export function mergeZeroLayerEffectReceipt_ACU(
   turn.effectReceipts.push(structuredClone(command.receipt));
   turn.userFloor.data = userData;
   turn.assistantFloor.data = assistantData;
+  if (command.tableBackfillStatus !== undefined) {
+    turn.tableBackfillStatus = command.tableBackfillStatus;
+  }
   turn.updatedAt = Math.max(Date.now(), turn.updatedAt);
   return true;
 }
@@ -86,6 +91,7 @@ export function applyZeroLayerCommand_ACU(
   context: ZeroLayerCarrierContext_ACU,
   fingerprint: string,
 ): ZeroLayerEnvelope_ACU {
+  if (command.type !== 'set-enabled' || command.enabled) assertZeroLayerFeatureEnabled_ACU();
   if (command.type === 'initialize') {
     if (current) throw new ZeroLayerError_ACU('revision-conflict', 'Bản lưu Tầng 0 đã tồn tại, cấm khởi tạo ghi đè.');
     const branchId = crypto.randomUUID();

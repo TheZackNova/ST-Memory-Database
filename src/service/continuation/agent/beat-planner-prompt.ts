@@ -3,6 +3,7 @@ import type { AgentToolMode_ACU } from '../../ai/agent-tool-mode';
 import { AGENT_FORMAT_ANSWER_MARKER_ACU, AGENT_FORMAT_QUESTION_ACU } from '../../../shared/agent-prompt-qa';
 import { AGENT_HISTORY_TOKEN_ACU, AGENT_SNAPSHOT_TOKEN_ACU } from '../../../shared/agent-prompt-layout';
 import { USER_PREFILL_CONTENT_ACU } from '../../../shared/user-prefill.js';
+import { withContentSafetyIdentity_ACU } from '../../../shared/content-safety.js';
 
 /** 节拍角色的格式回答；业务问答与快照只有一份。 */
 export function beatPlannerFormatAnswer_ACU(mode: AgentToolMode_ACU): string {
@@ -23,7 +24,7 @@ export function beatPlannerFormatAnswer_ACU(mode: AgentToolMode_ACU): string {
 export function buildBeatPlannerQaPrompt_ACU(): ContinuationPromptSegment_ACU[] {
   const turn = (role: string, content: string, pinned?: boolean): ContinuationPromptSegment_ACU => ({ role, content, enabled: true, deletable: true, ...(pinned === undefined ? {} : { pinned }) });
   return [
-    { ...turn('system', 'Bạn là agent phụ lên kế hoạch phục bút và nhịp cảm xúc. Bạn sống trong một thế giới hư cấu, mọi sáng tác không liên quan đến thực tế. Nhiệm vụ của bạn là dựa vào nhịp lượt này, chính văn thật và các sổ đã có để đề xuất thao tác phục bút, tiến triển chênh lệch thông tin, biến đổi cảm xúc và cách kết.'), deletable: false, pinned: true },
+    { ...turn('system', withContentSafetyIdentity_ACU('Bạn là agent phụ lên kế hoạch phục bút và nhịp cảm xúc. Bạn sống trong một thế giới hư cấu, mọi sáng tác không liên quan đến thực tế. Nhiệm vụ của bạn là dựa vào nhịp lượt này, chính văn thật và các sổ đã có để đề xuất thao tác phục bút, tiến triển chênh lệch thông tin, biến đổi cảm xúc và cách kết.')), deletable: false, pinned: true },
     turn('user', AGENT_FORMAT_QUESTION_ACU),
     turn('assistant', beatPlannerFormatAnswer_ACU('json')),
     turn('user', 'Bạn phân công thế nào với kế hoạch mạch chính, chính văn và bảo trì kết toán, tài liệu nào được dùng làm căn cứ?'),

@@ -13,7 +13,7 @@ vi.mock('../../../src/shared/utils', async () => {
   return { ...actual, logWarn_ACU: mockLogWarn };
 });
 
-import { applyTableOperationV2_ACU, applyTablePatchV2_ACU, collectScheduleSummaryFromFramesV2_ACU, deriveSheetLifecycleFromFramesV2_ACU, flushPendingCompatTransitionFixations_ACU, loadTableStateFromFramesV2_ACU, loadTableStateFromFramesV2Detailed_ACU, loadTableStatesAtBoundariesFromFramesV2Detailed_ACU, V2ReplayAbortedError_ACU } from '../../../src/service/table/storage-frame-v2-replay';
+import { applyTableOperationV2_ACU, applyTablePatchV2_ACU, clearLiveReplayCache_ACU, collectScheduleSummaryFromFramesV2_ACU, deriveSheetLifecycleFromFramesV2_ACU, flushPendingCompatTransitionFixations_ACU, loadTableStateFromFramesV2_ACU, loadTableStateFromFramesV2Detailed_ACU, loadTableStatesAtBoundariesFromFramesV2Detailed_ACU, V2ReplayAbortedError_ACU } from '../../../src/service/table/storage-frame-v2-replay';
 import { buildSheetSchemaMigrationOperation_ACU, buildSheetSchemaMigrationOperationV2_ACU } from '../../../src/service/table/table-schema-migration';
 import { applySqlEditsToTableDataSnapshot_ACU } from '../../../src/service/table/sql-table-service';
 import { _set_independentTableStates_ACU, independentTableStates_ACU } from '../../../src/service/runtime/state-manager';
@@ -449,6 +449,70 @@ describe('loadTableStateFromFramesV2_ACU', () => {
       _set_SillyTavern_API_ACU(previousHostApi);
     }
   });
+  it('最新回放快照：写入末楼后下一次回放从快照续放，结果与整链冷回放一致', async () => {
+    const { chat } = buildLongHistoryFixture_ACU();
+    const lastIndex = chat.length - 1;
+    const previousHostApi = SillyTavern_API_ACU;
+    clearLiveReplayCache_ACU();
+    try {
+      _set_SillyTavern_API_ACU({ chat, saveChat: async () => undefined } as any);
+      const before = await loadTableStateFromFramesV2Detailed_ACU(chat, '', { updateRuntimeState: false });
+      expect(before!.metrics!.frameCount).toBe(chat.length);
+      const operation = { kind: 'row_upsert' as const, sheetKey: 'sheet_0', rowId: '2', cells: ['2', '快照续放', 7] };
+      const afterData = structuredClone(before!.data);
+      await applyTableOperationV2_ACU(afterData, operation);
+      const persisted = await persistTableMutationLogV2_ACU({
+        targetMessageIndex: lastIndex,
+        source: 'auto_fill',
+        afterData,
+        filledSheetKeys: ['sheet_0'],
+        candidateChangedSheetKeys: ['sheet_0'],
+        operations: [operation],
+        transactionContext: {
+          baseRevision: 'test-latest-replay-snapshot',
+          writeSet: [{ kind: 'sheet', sheetKey: 'sheet_0' }],
+          assertFresh: () => undefined,
+          runCommit: async (task: () => Promise<any>) => task(),
+        },
+      });
+      expect(persisted.saved, JSON.stringify(persisted)).toBe(true);
+
+      // 写入只替换末楼帧，前缀帧对象与内容不变：自身保存吸收代次后仍从倒数第二帧快照续放。
+      const continued = await loadTableStateFromFramesV2Detailed_ACU(chat, '', { updateRuntimeState: false });
+      expect(continued!.metrics!.frameCount).toBe(1);
+      expect(continued!.data.sheet_0.content.some((row: any[]) => row[1] === '快照续放')).toBe(true);
+
+      clearLiveReplayCache_ACU();
+      const cold = await loadTableStateFromFramesV2Detailed_ACU(chat, '', { updateRuntimeState: false });
+      expect(cold!.metrics!.frameCount).toBe(chat.length);
+      expect(continued!.data).toEqual(cold!.data);
+    } finally {
+      _set_SillyTavern_API_ACU(previousHostApi);
+      clearLiveReplayCache_ACU();
+    }
+  });
+
+  it('最新回放快照：前缀帧被原地改写后不命中，回退整链冷回放', async () => {
+    const { chat } = buildLongHistoryFixture_ACU();
+    clearLiveReplayCache_ACU();
+    try {
+      const first = await loadTableStateFromFramesV2Detailed_ACU(chat, '', { updateRuntimeState: false });
+      expect(first!.metrics!.frameCount).toBe(chat.length);
+      const reused = await loadTableStateFromFramesV2Detailed_ACU(chat, '', { updateRuntimeState: false });
+      expect(reused!.metrics!.frameCount).toBe(1);
+      // 原地改写前缀帧内部字段（帧对象与 logEntries 引用均不变）。
+      chat[5].TavernDB_ACU_IsolatedData[''].storageFrame.logEntries[0].operations[4].cells[1] = '原地改写';
+      const afterMutation = await loadTableStateFromFramesV2Detailed_ACU(chat, '', { updateRuntimeState: false });
+      expect(afterMutation!.metrics!.frameCount).toBe(chat.length);
+      clearLiveReplayCache_ACU();
+      const cold = await loadTableStateFromFramesV2Detailed_ACU(chat, '', { updateRuntimeState: false });
+      expect(afterMutation!.data).toEqual(cold!.data);
+    } finally {
+      clearLiveReplayCache_ACU();
+    }
+  });
+
+
 
   it('真实 persist 将连续 native buckets 写入同一锚点之后，bounded replay 可恢复累计行', async () => {
     const checkpointData = makeCheckpointData();
@@ -1069,6 +1133,80 @@ describe('loadTableStateFromFramesV2_ACU', () => {
     }];
 
     await expect(loadTableStateFromFramesV2_ACU(chat, '')).rejects.toThrow(/no such table: nonexistent_table/i);
+  });
+
+
+  it('休眠表（非首列空业务表头）的历史 sql_sheet_batch 写入被跳过，不再撞 no such table', async () => {
+    const data = makeCheckpointData();
+    data.sheet_dormant = {
+      uid: 'dazongjie',
+      name: '大总结',
+      content: [['row_id', 'summary_text', ''], ['1', '旧摘要', '']],
+      sourceData: { ddl: 'CREATE TABLE dazongjie (row_id INTEGER PRIMARY KEY, summary_text TEXT, extra TEXT);' },
+      updateConfig: {}, exportConfig: {}, orderNo: 1,
+    };
+    const chat = [{
+      is_user: false,
+      TavernDB_ACU_IsolatedData: {
+        '': {
+          _acu_storage_version: 2,
+          storageFrame: {
+            version: 2,
+            checkpoint: { kind: 'full', createdAt: 1, reason: 'init', data },
+            logEntries: [{
+              seq: 1, entryId: 'dormant-write', createdAt: 2, source: 'auto_fill', targetMessageIndex: 0, aiFloor: 1,
+              filledSheetKeys: ['sheet_dormant'], changedSheetKeys: ['sheet_dormant'], groupKeys: [],
+              operations: [
+                {
+                  kind: 'sql_sheet_batch', sheetKey: 'sheet_dormant', tableName: 'dazongjie', reason: 'system',
+                  statements: ["INSERT INTO dazongjie (row_id, summary_text) VALUES (2, '机密剧情')"],
+                },
+                {
+                  kind: 'sql_sheet_batch', sheetKey: 'sheet_0', tableName: 'inventory', reason: 'system',
+                  statements: ["UPDATE inventory SET name = '钢剑' WHERE row_id = 1"],
+                },
+              ],
+            }],
+          },
+        },
+      },
+    }];
+
+    const result = await loadTableStateFromFramesV2_ACU(chat, '');
+
+    expect(result?.sheet_0.content).toEqual([['row_id', 'name'], ['1', '钢剑']]);
+    expect(mockLogWarn.mock.calls.some(call => String(call[0]).includes('跳过休眠表的历史 SQL 写入：sheetKey=sheet_dormant'))).toBe(true);
+  });
+
+  it('回放 SQL 失败的错误信息保留语句摘要与 SQLite 错误，但不包含 VALUES 业务数据', async () => {
+    const chat = [{
+      is_user: false,
+      TavernDB_ACU_IsolatedData: {
+        '': {
+          _acu_storage_version: 2,
+          storageFrame: {
+            version: 2,
+            checkpoint: { kind: 'full', createdAt: 1, reason: 'init', data: makeCheckpointData() },
+            logEntries: [{
+              seq: 1, entryId: 'redact', createdAt: 2, source: 'auto_fill', targetMessageIndex: 0, aiFloor: 1,
+              filledSheetKeys: ['sheet_0'], changedSheetKeys: ['sheet_0'], groupKeys: [],
+              operations: [{
+                kind: 'sql_sheet_batch', sheetKey: 'sheet_0', tableName: 'inventory', reason: 'system',
+                statements: ["INSERT INTO inventory (row_id, missing_col) VALUES (2, '机密剧情')"],
+              }],
+            }],
+          },
+        },
+      },
+    }];
+
+    const error = await loadTableStateFromFramesV2_ACU(chat, '').then(() => null, (reason: unknown) => reason as Error);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error!.message).toMatch(/kind=sql_sheet_batch: Câu lệnh thứ 1 thất bại: INSERT INTO inventory → .*missing_col/);
+    expect(error!.message).not.toContain('机密剧情');
+    expect(String((error as any).cause?.message)).toMatch(/Câu lệnh thứ 1 thất bại: INSERT INTO inventory → .*missing_col/);
+    expect(String((error as any).cause?.message)).not.toContain('机密剧情');
   });
 
 
@@ -3649,9 +3787,118 @@ describe('loadTableStateFromFramesV2_ACU', () => {
     expect(repaired?.requiresCheckpointConvergence).toBe(true);
   });
 
+  it.each([['sheet_a', 'sheet_z'], ['sheet_z', 'sheet_a']])('同帧 %s→%s 的 hide/reveal 按 ordinal 冷回放并在 SQL 后保持同一 lifecycle', async (oldKey, newKey) => {
+    const root = makeCheckpointData();
+    const sheet = root.sheet_0;
+    const checkpoint = (sheetKey: string, kind: string, afterSeq: number) => ({
+      kind: 'sheet_full', reason: 'schema_change', createdAt: 10, sheetKey,
+      data: { ...structuredClone(sheet), uid: sheetKey,
+        content: afterSeq === 0 ? structuredClone(sheet.content) : [['row_id', 'name'], ['1', 'SQL最新值']],
+      },
+      timeline: { kind, afterSeq, activateAtMessageIndex: 99 },
+    });
+    const frame = {
+      version: 2,
+      checkpoint: { kind: 'full', createdAt: 1, reason: 'init', data: { mate: root.mate, [oldKey]: sheet } },
+      sheetTimelineEvents: [
+        { ordinal: 7, checkpoint: checkpoint(newKey, 'sheet_reveal', 0) },
+        { ordinal: 2, checkpoint: checkpoint(oldKey, 'sheet_hide', 0) },
+        { ordinal: 11, checkpoint: checkpoint(oldKey, 'sheet_hide', 1) },
+        { ordinal: 16, checkpoint: checkpoint(newKey, 'sheet_reveal', 1) },
+      ],
+      logEntries: [{
+        seq: 1, entryId: 'timeline-sql', createdAt: 10, source: 'manual_crud', targetMessageIndex: 0, aiFloor: 1,
+        filledSheetKeys: [oldKey], changedSheetKeys: [oldKey], groupKeys: [],
+        operations: [{ kind: 'sql_sheet_batch', sheetKey: oldKey, tableName: 'inventory', reason: 'system',
+          statements: ["UPDATE inventory SET name = 'SQL最新值' WHERE row_id = 1"] }],
+      }],
+    };
+    const chat = [{ is_user: false, TavernDB_ACU_IsolatedData: { '': { _acu_storage_version: 2, storageFrame: frame } } }];
+    const before = JSON.stringify(chat);
+    clearLiveReplayCache_ACU();
+    const result = await loadTableStateFromFramesV2Detailed_ACU(JSON.parse(before), '', {
+      updateRuntimeState: false, compatibilityMode: 'disabled',
+    });
+    const keys = Object.keys(result!.data).filter(key => key.startsWith('sheet_'));
+    expect(keys).toHaveLength(1);
+    expect(result!.data[keys[0]].content).toEqual([['row_id', 'name'], ['1', 'SQL最新值']]);
+    const lifecycle = deriveSheetLifecycleFromFramesV2_ACU(JSON.parse(before), '');
+    expect(lifecycle.activeSheetKeys).toHaveLength(1);
+    expect(lifecycle.hiddenSheetKeys).toEqual([]);
+    expect(lifecycle.statusBySheetKey[oldKey]?.status).toBe('active');
+    expect(lifecycle.statusBySheetKey[newKey]?.status).toBe('active');
+    expect(JSON.stringify(chat)).toBe(before);
+  });
 
+  it.each([['sheet_a', 'sheet_z'], ['sheet_z', 'sheet_a']])('同帧 %s→%s 空结构不撤销写空、删行或显式替换，严格与宽容冷回放一致', async (oldKey, newKey) => {
+    const root = makeCheckpointData();
+    const sheet = root.sheet_0;
+    sheet.content.push(['2', '待删除']);
+    const structure = (afterSeq: number, ordinal: number) => ({
+      ordinal,
+      checkpoint: {
+        kind: 'sheet_full', reason: 'schema_change', createdAt: 10, sheetKey: newKey,
+        data: { ...structuredClone(sheet), uid: newKey, content: [['row_id', 'name']] },
+        timeline: { kind: 'sheet_rebase', afterSeq, activateAtMessageIndex: 0 },
+      },
+    });
+    const entry = (seq: number, operations: any[]) => ({
+      seq, entryId: `explicit-data-${seq}`, createdAt: 10, source: 'manual_crud',
+      targetMessageIndex: 0, aiFloor: 1, filledSheetKeys: [], changedSheetKeys: [oldKey], groupKeys: [], operations,
+    });
+    const frame = {
+      version: 2,
+      checkpoint: { kind: 'full', createdAt: 1, reason: 'init', data: { mate: root.mate, [oldKey]: sheet } },
+      sheetTimelineEvents: [structure(0, 0), structure(1, 1), structure(2, 2), structure(3, 3)],
+      logEntries: [
+        entry(1, [
+          { kind: 'row_upsert', sheetKey: newKey, rowId: '1', cells: ['1', ''], reason: 'manual_crud' },
+          { kind: 'row_delete', sheetKey: oldKey, rowId: '2', reason: 'manual_crud' },
+        ]),
+        entry(2, [{ kind: 'sheet_replace', sheetKey: newKey, reason: 'manual_crud',
+          sheet: { ...structuredClone(sheet), content: [['row_id', 'name']] } }]),
+        entry(3, [{ kind: 'row_upsert', sheetKey: oldKey, rowId: '3', cells: ['3', '替换后续填'], reason: 'manual_crud' }]),
+      ],
+    };
+    const chat = [{ is_user: false, TavernDB_ACU_IsolatedData: { '': { _acu_storage_version: 2, storageFrame: frame } } }];
+    const before = JSON.stringify(chat);
+    const observed: any[] = [];
+    clearLiveReplayCache_ACU();
+    const strict = await loadTableStateFromFramesV2Detailed_ACU(chat, '', {
+      updateRuntimeState: false, compatibilityMode: 'disabled',
+      onEntryApplied: async ({ readSheet }) => { observed.push((await readSheet(oldKey))?.content); },
+    });
+    expect(observed).toEqual([
+      [['row_id', 'name'], ['1', '']],
+      [['row_id', 'name']],
+      [['row_id', 'name'], ['3', '替换后续填']],
+    ]);
+    expect(Object.keys(strict!.data).filter(key => key.startsWith('sheet_'))).toEqual([oldKey]);
+    expect(strict!.data[oldKey].content).toEqual(observed[2]);
+    const { replayWithLegacyTolerances_ACU } = await import('../../../src/service/table/storage-frame-v2-replay');
+    const tolerant = await replayWithLegacyTolerances_ACU(JSON.parse(before), '');
+    expect(tolerant.data[oldKey].content).toEqual(observed[2]);
+    expect(JSON.stringify(chat)).toBe(before);
+  });
 
-
+  it('旧 hide 虚拟屏障与较晚 reveal 共存时仅按日志时间证据内存归一', async () => {
+    const root = makeCheckpointData();
+    const cp = (kind: string, createdAt: number, afterSeq: number) => ({
+      kind: 'sheet_full', reason: 'schema_change', sheetKey: 'sheet_0', createdAt, data: root.sheet_0,
+      timeline: { kind, activateAtMessageIndex: 0, afterSeq },
+    });
+    const frame = { version: 2, checkpoint: { kind: 'full', reason: 'init', createdAt: 1, data: root },
+      perSheetCheckpoints: { sheet_0: cp('sheet_hide', 3, 2) },
+      sheetTimelineEvents: [{ ordinal: 0, checkpoint: cp('sheet_reveal', 4, 1) }],
+      logEntries: [{ seq: 1, createdAt: 2, operations: [] }],
+    };
+    const chat = [{ is_user: false, TavernDB_ACU_IsolatedData: { '': { _acu_storage_version: 2, storageFrame: frame } } }];
+    const before = JSON.stringify(chat);
+    const result = await loadTableStateFromFramesV2Detailed_ACU(JSON.parse(before), '', { updateRuntimeState: false, compatibilityMode: 'disabled' });
+    expect(result?.data.sheet_0.content).toEqual(root.sheet_0.content);
+    expect(deriveSheetLifecycleFromFramesV2_ACU(chat, '').statusBySheetKey.sheet_0.status).toBe('active');
+    expect(JSON.stringify(chat)).toBe(before);
+  });
 
   it.each([
     { label: 'kind', timeline: { kind: 'sheet_bogus', activateAtMessageIndex: 0, afterSeq: 0 } },
@@ -5913,6 +6160,8 @@ describe('deriveSheetLifecycleFromFramesV2_ACU', () => {
       enableAliasContext: false,
     });
     // yield 预算 1ms：只要累计处理超过 1ms 就让出，长 fixture 必然触发。
+    // 先清最新回放快照，保证本次为整链冷回放而非从基线快照续放。
+    clearLiveReplayCache_ACU();
     const yielded = await loadTableStateFromFramesV2Detailed_ACU(chat, '', {
       updateRuntimeState: false,
       enableAliasContext: false,
@@ -5924,6 +6173,17 @@ describe('deriveSheetLifecycleFromFramesV2_ACU', () => {
     expect(yielded?.metrics?.yieldCount).toBeGreaterThan(0);
     // 基线不传预算：yieldCount 恒为 0（零开销，不产生额外宏任务）。
     expect(baseline?.metrics?.yieldCount).toBe(0);
+    // 保存链启用让步仍须保留同轮 evidence 复用，不能增加重复冷回放。
+    const evidence = {} as import('../../../src/service/table/v2-replay-session').V2ReplayEvidence_ACU;
+    await loadTableStateFromFramesV2Detailed_ACU(chat, '', {
+      updateRuntimeState: false, enableAliasContext: false, yieldBudgetMs: 8, replayEvidence: evidence,
+    });
+    const reused = await loadTableStateFromFramesV2Detailed_ACU(chat, '', {
+      updateRuntimeState: false, enableAliasContext: false, yieldBudgetMs: 8, replayEvidence: evidence,
+    });
+    expect(reused?.data).toEqual(baseline?.data);
+    expect(reused?.metrics?.replayReuseCount).toBe(1);
+    expect(reused?.metrics?.sqliteHydrateCount).toBe(0);
   });
 
   it('阶段 I：updateRuntimeState:true（副作用路径）即使传 yieldBudgetMs 也不让出', async () => {
@@ -6015,6 +6275,8 @@ describe('deriveSheetLifecycleFromFramesV2_ACU', () => {
     }
 
     // 跨 checkpoint 段：allShareRoot 应为 false，走回退逐次冷 replay。
+    // 清空基线留下的最新回放快照，回退路径内各 boundary 之间的快照续放按下方帧数核对。
+    clearLiveReplayCache_ACU();
     const captured = await loadTableStatesAtBoundariesFromFramesV2Detailed_ACU(secondCheckpointChat, '', boundaries, {
       updateRuntimeState: false,
     });
@@ -6028,27 +6290,34 @@ describe('deriveSheetLifecycleFromFramesV2_ACU', () => {
     }
     // 回退路径可观测性：逐次冷 replay 时每个快照 frameCount = 该 boundary 的
     // replayStart 起算帧数。boundary=5 从根 0 起算 → 0..5 共 6 帧；boundary=12/20
-    // 从第二个 checkpoint（messageIndex 10）起算 → 10..12 共 3 帧、10..20 共 11 帧。
+    // 从第二个 checkpoint（messageIndex 10）起算 → 10..12 共 3 帧；boundary=20 与 12 同根，
+    // 从 boundary=12 回放截取的 messageIndex 11 快照续放 → 12..20 共 9 帧。
     const frameCounts = [...captured.values()].map(snap => snap!.metrics!.frameCount);
-    expect(frameCounts).toEqual([6, 3, 11]);
+    expect(frameCounts).toEqual([6, 3, 9]);
   });
 
   it('阶段 H：boundary 超出 frameRefs 范围时等价于全量上界（与原 maxMessageIndex 语义一致）', async () => {
     const { chat } = buildLongHistoryFixture_ACU();
     const boundaries = [10, 30, 9999]; // 9999 超出 frameRefs 范围。
+    clearLiveReplayCache_ACU();
+    const fullCold = await loadTableStateFromFramesV2Detailed_ACU(chat, '', { updateRuntimeState: false });
+    expect(fullCold!.metrics!.frameCount).toBe(62);
 
     // maxMessageIndex 是「处理 ≤ boundary 的所有帧」的上界：chat 只有 62 条消息，
     // 9999 等价于不设上限（处理全量）。capture 对 9999 不会命中（core 只遍历实际
     // frameRefs）→ sink 缺 key → 回退逐次冷 replay。回退路径 maxMessageIndex=9999
     // 返回全量末尾态——这正是原 maxMessageIndex 语义，不是错误快照。
+    clearLiveReplayCache_ACU();
     const captured = await loadTableStatesAtBoundariesFromFramesV2Detailed_ACU(chat, '', boundaries, {
       updateRuntimeState: false,
     });
 
     expect(captured.size).toBe(3);
     expect(captured.get(9999)).toBeDefined();
-    // 9999 的快照 = 全量 replay（无上限），其 frameCount 应为 62（0..61 全部帧）。
-    expect(captured.get(9999)!.metrics!.frameCount).toBe(62);
+    // 9999 的快照 = 全量末尾态；回退路径中它从 boundary=30 截取的 messageIndex 29 快照续放
+    // → 30..61 共 32 帧，数据须与整链冷回放完全一致。
+    expect(captured.get(9999)!.data).toEqual(fullCold!.data);
+    expect(captured.get(9999)!.metrics!.frameCount).toBe(32);
   });
 
   it('阶段 G2：并发同 key 只读 replay 共享一次全量回放（in-flight 去重）', async () => {

@@ -5,11 +5,11 @@ export const protagonistInfoSheet = {
   uid: "sheet_DpKcVGqg",
   name: "Bảng thông tin nhân vật chính",
   sourceData: {
-    note: "Ghi lại thông tin danh tính cốt lõi của nhân vật chính. Bảng này có đúng một hàng. (Số cột đánh số từ 0, khớp với chỉ số cột trong dữ liệu bảng)\n- Cột 0: Tên nhân vật - Tên của nhân vật chính.\n- Cột 1: Giới tính/Tuổi - Giới tính sinh lý và tuổi của nhân vật chính.\n- Cột 2: Đặc điểm ngoại hình - Mô tả khách quan bằng văn bản về ngoại hình nhân vật chính.\n- Cột 3: Nghề nghiệp/Thân phận - Vai trò chính của nhân vật chính trong xã hội.\n- Cột 4: Trải nghiệm trước đây - Ghi lại câu chuyện nền và các trải nghiệm then chốt về sau của nhân vật chính, cập nhật tăng dần theo cốt truyện, không quá 300 chữ, vượt quá thì phải nén lại.\n- Cột 5: Đặc điểm tính cách - Khái quát tính cách cốt lõi của nhân vật chính.",
-    initNode: "Khi khởi tạo game, chèn mục duy nhất của nhân vật chính.",
-    deleteNode: "Cấm xóa.",
-    updateNode: "Cột 'Trải nghiệm trước đây' được cập nhật tăng dần liên tục theo diễn biến cốt truyện; cập nhật khi các trạng thái của nhân vật chính thay đổi.\nVí dụ SQL: UPDATE protagonist_info SET past_experience = 'Nội dung trải nghiệm sau khi cập nhật', occupation = 'Nghề nghiệp mới' WHERE row_id = 1;",
-    insertNode: "Cấm thao tác.",
+    note: "Ghi lại thông tin thân phận cốt lõi của nhân vật chính. Bảng này có duy nhất một hàng.\n\n【Định nghĩa cột】 (số cột đánh từ 0)\n- Cột 0: Tên nhân vật char_name (bắt buộc)\n- Cột 1: Giới tính/Tuổi gender_age\n- Cột 2: Đặc điểm ngoại hình appearance (khách quan, ngắn gọn)\n- Cột 3: Nghề nghiệp/Thân phận occupation\n- Cột 4: Trải nghiệm trước đây past_experience (cập nhật tăng dần theo cốt truyện, ≤300 chữ, vượt quá thì nén lại)\n- Cột 5: Đặc điểm tính cách personality",
+    initNode: "Khi khởi tạo câu chuyện, chèn mục duy nhất của nhân vật chính.",
+    deleteNode: "Cấm.",
+    updateNode: "Cập nhật khi thân phận, ngoại hình, tính cách hoặc trải nghiệm trước đây của nhân vật chính thay đổi.\nVí dụ SQL: UPDATE protagonist_info SET past_experience = 'Tìm thấy hồ sơ mất tích trong phòng lưu trữ cũ', occupation = 'Điều tra viên' WHERE row_id = 1;",
+    insertNode: "Cấm.",
 ddl: `CREATE TABLE protagonist_info ( -- Bảng thông tin nhân vật chính
   row_id INTEGER PRIMARY KEY, -- Số hàng
   char_name TEXT NOT NULL, -- Tên nhân vật

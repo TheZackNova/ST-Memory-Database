@@ -19,6 +19,7 @@ import {
 import { acuCancelAnimationFrame, acuRequestAnimationFrame } from '../bootstrap/host-env';
 import { getAcuHostDocument } from '../bootstrap/host-document';
 import { useDevOptions } from './useDevOptions';
+import { type LogErrorHint, resolveLogErrorHint } from './log-error-hints';
 import { useToastStore } from '../stores/toast-store';
 
 export type LogLevelFilter = LogLevel | 'all';
@@ -59,12 +60,37 @@ export function useLogViewer() {
   const tagFilter = ref('all');
   const keyword = ref('');
   const paused = ref(false);
-  const pendingEntries = ref<LogEntry[]>([]);
+  // 暂停只冻结当前视图；新日志由全局有界缓冲区持有，不另建积压队列。
+  const pendingCount = ref(0);
   const autoScroll = ref(true);
   const debugLogEnabled = ref(false);
   const message = ref<LogViewerMessage | null>(null);
   let unsubscribe: (() => void) | null = null;
   let rafId: number | null = null;
+
+  const hintCache = new Map<number, LogErrorHint | null>();
+
+  function getEntryHint(entry: LogEntry): LogErrorHint | null {
+    if (entry.level !== 'error') return null;
+    let hint = hintCache.get(entry.id);
+    if (hint === undefined) {
+      hint = resolveLogErrorHint(entry);
+      if (hintCache.size > 4000) hintCache.clear();
+      hintCache.set(entry.id, hint);
+    }
+    return hint;
+  }
+
+  function matchesKeyword(entry: LogEntry, needle: string): boolean {
+    if (entry.message.toLowerCase().includes(needle)) return true;
+    if (entry.tag.toLowerCase().includes(needle)) return true;
+    const hint = getEntryHint(entry);
+    if (hint) {
+      if (hint.code.toLowerCase().includes(needle)) return true;
+      if (hint.httpStatus !== undefined && `http ${hint.httpStatus}`.includes(needle)) return true;
+    }
+    return false;
+  }
 
   const tagOptions = computed(() => [
     { value: 'all', label: 'Mọi module' },
@@ -76,14 +102,13 @@ export function useLogViewer() {
     return logs.value.filter(entry => {
       if (levelFilter.value !== 'all' && entry.level !== levelFilter.value) return false;
       if (tagFilter.value !== 'all' && entry.tag !== tagFilter.value) return false;
-      if (needle && !entry.message.toLowerCase().includes(needle)) return false;
+      if (needle && !matchesKeyword(entry, needle)) return false;
       return true;
     });
   });
 
   const visibleLogs = computed(() => filteredLogs.value.slice().reverse());
   const filteredCount = computed(() => filteredLogs.value.length);
-  const pendingCount = computed(() => pendingEntries.value.length);
   const statusLabel = computed(() => {
     if (paused.value) return pendingCount.value ? `Đã tạm dừng, ${pendingCount.value} mục chờ hiển thị` : 'Đã tạm dừng';
     return 'Đang cập nhật theo thời gian thực';
@@ -94,6 +119,7 @@ export function useLogViewer() {
 
   function refresh(): void {
     logs.value = getAllLogs();
+    pendingCount.value = 0;
     knownTags.value = getKnownTags();
     totalCount.value = getLogCount();
     debugLogEnabled.value = isDebugLogEnabled();
@@ -112,15 +138,17 @@ export function useLogViewer() {
 
   function setPaused(value: boolean): void {
     paused.value = value;
+    if (value && rafId !== null) {
+      acuCancelAnimationFrame(rafId);
+      rafId = null;
+    }
     if (!value) {
-      pendingEntries.value = [];
       refresh();
     }
   }
 
   function clearAll(): void {
     clearLogs();
-    pendingEntries.value = [];
     refresh();
     message.value = null;
     toast.success('Đã xóa trống bộ đệm nhật ký.');
@@ -149,12 +177,17 @@ export function useLogViewer() {
   }
 
   function exportFiltered(): void {
-    const exportData = filteredLogs.value.map(entry => ({
-      time: new Date(entry.timestamp).toISOString(),
-      level: entry.level,
-      tag: entry.tag,
-      message: entry.message,
-    }));
+    const exportData = filteredLogs.value.map(entry => {
+      const hint = getEntryHint(entry);
+      return {
+        time: new Date(entry.timestamp).toISOString(),
+        level: entry.level,
+        tag: entry.tag,
+        message: entry.message,
+        ...(hint ? { hintCode: hint.code } : {}),
+        ...(hint?.httpStatus !== undefined ? { httpStatus: hint.httpStatus } : {}),
+      };
+    });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     downloadJson(`acu-logs-${stamp}.json`, exportData);
     message.value = null;
@@ -163,11 +196,11 @@ export function useLogViewer() {
 
   onMounted(() => {
     refresh();
-    unsubscribe = subscribe(entry => {
+    unsubscribe = subscribe(() => {
       totalCount.value = getLogCount();
       knownTags.value = getKnownTags();
       if (paused.value) {
-        pendingEntries.value = [...pendingEntries.value, entry];
+        pendingCount.value = Math.min(pendingCount.value + 1, totalCount.value);
         return;
       }
       scheduleRefresh();
@@ -177,6 +210,8 @@ export function useLogViewer() {
   onBeforeUnmount(() => {
     unsubscribe?.();
     unsubscribe = null;
+    pendingCount.value = 0;
+    logs.value = [];
     if (rafId !== null) {
       acuCancelAnimationFrame(rafId);
       rafId = null;

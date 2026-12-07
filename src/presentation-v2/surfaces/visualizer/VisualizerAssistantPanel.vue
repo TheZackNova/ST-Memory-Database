@@ -3,7 +3,7 @@
     <div class="acu-viz-assistant__head">
       <AcuPanel
         title="Trợ lý AI sửa bảng"
-        description="Dùng ngôn ngữ tự nhiên để trợ lý tạo bản nháp sửa bảng. Nó có thể sửa nhiều bảng hoặc cấu hình toàn cục; hãy kiểm tra thay đổi trước khi áp dụng, không hài lòng thì viết lại yêu cầu làm lại."
+        description="Để trợ lý tạo bản nháp sửa bảng. Trước khi áp dụng hãy kiểm tra thay đổi, không hài lòng có thể viết lại yêu cầu và làm lại."
       >
         <template #actions>
           <AcuBadge v-if="assistant.isRunning.value" variant="warning">Đang chạy</AcuBadge>
@@ -38,7 +38,7 @@
         </div>
 
         <p v-if="!assistant.turns.value.length && !assistant.rounds.value.length" class="acu-viz-assistant__empty">
-          Chưa có phiên. Sau khi nhập yêu cầu, trợ lý sẽ trả về tóm tắt, cảnh báo, diff theo nhóm và các mục rủi ro cần xác nhận.
+          Chưa có phiên nào. Sau khi gửi yêu cầu, trợ lý sẽ liệt kê so sánh thay đổi và các rủi ro cần xác nhận.
         </p>
 
         <div class="acu-viz-assistant__turns">
@@ -211,7 +211,7 @@
       :is-open="promptDrawerOpen"
       :segments="assistant.promptSegments.value"
       :dirty="assistant.promptDirty.value"
-      :message="null"
+      :message="assistant.promptMessage.value"
       @close="promptDrawerOpen = false"
       @save="assistant.savePrompt"
       @reset="assistant.resetPrompt"

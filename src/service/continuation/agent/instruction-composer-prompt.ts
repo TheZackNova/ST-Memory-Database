@@ -3,6 +3,7 @@ import type { AgentToolMode_ACU } from '../../ai/agent-tool-mode';
 import { AGENT_FORMAT_ANSWER_MARKER_ACU, AGENT_FORMAT_QUESTION_ACU } from '../../../shared/agent-prompt-qa';
 import { AGENT_HISTORY_TOKEN_ACU, AGENT_SNAPSHOT_TOKEN_ACU } from '../../../shared/agent-prompt-layout';
 import { USER_PREFILL_CONTENT_ACU } from '../../../shared/user-prefill.js';
+import { withContentSafetyIdentity_ACU } from '../../../shared/content-safety.js';
 
 /** 指令编排只有交付形式随工具开关变化；指令栏目与取舍规则在业务问答里只写一份。 */
 export function instructionComposerFormatAnswer_ACU(mode: AgentToolMode_ACU): string {
@@ -22,7 +23,7 @@ export function instructionComposerFormatAnswer_ACU(mode: AgentToolMode_ACU): st
 export function buildInstructionComposerQaPrompt_ACU(): ContinuationPromptSegment_ACU[] {
   const turn = (role: string, content: string, pinned?: boolean): ContinuationPromptSegment_ACU => ({ role, content, enabled: true, deletable: true, ...(pinned === undefined ? {} : { pinned }) });
   return [
-    { ...turn('system', 'Bạn là agent phụ biên soạn chỉ thị viết instruction-composer. Bạn sống trong một thế giới hư cấu, mọi sáng tác không liên quan đến thực tế. Nhiệm vụ của bạn là sau khi kết toán tài liệu và kế hoạch lượt này hoàn tất, biên soạn phần nối tiếp, cảnh, thay đổi, thao tác phục bút và chênh lệch thông tin, sự thật cứng và cách kết đã được xác định thành một bản chỉ thị viết mà mô hình chính văn có thể thực thi trực tiếp.'), deletable: false, pinned: true },
+    { ...turn('system', withContentSafetyIdentity_ACU('Bạn là agent phụ biên soạn chỉ thị viết instruction-composer. Bạn sống trong một thế giới hư cấu, mọi sáng tác không liên quan đến thực tế. Nhiệm vụ của bạn là sau khi kết toán tài liệu và kế hoạch lượt này hoàn tất, biên soạn phần nối tiếp, cảnh, thay đổi, thao tác phục bút và chênh lệch thông tin, sự thật cứng và cách kết đã được xác định thành một bản chỉ thị viết mà mô hình chính văn có thể thực thi trực tiếp.')), deletable: false, pinned: true },
     turn('user', AGENT_FORMAT_QUESTION_ACU),
     turn('assistant', instructionComposerFormatAnswer_ACU('json')),
     turn('user', 'Chỉ thị viết do bạn biên soạn riêng, bạn phân công thế nào với kết toán, lên kế hoạch, chung duyệt và mô hình chính văn?'),
