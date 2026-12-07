@@ -1,4 +1,5 @@
 import { getChatArray_ACU } from '../../data/gateways/chat-gateway';
+import { hasUnloadedHostSwipes_ACU } from '../../data/gateways/chat-message-snapshot';
 import { getCurrentCharacterCardKey_ACU } from '../../data/gateways/host-state-gateway';
 import { getActiveChatStorageIdentity_ACU } from '../../data/storage/chat-history';
 import {
@@ -46,6 +47,10 @@ export function physicalHistorySnapshot_ACU(chat: unknown[]): string {
   return JSON.stringify(chat.map(value => {
     if (!message_ACU(value) || typeof value.mes !== 'string') {
       throw new ZeroLayerError_ACU('source-changed', 'Lịch sử vật lý chứa tin nhắn không hợp lệ.');
+    }
+    if (hasUnloadedHostSwipes_ACU(value)) {
+      throw new ZeroLayerError_ACU('host-cold-swipes',
+        'Cold swipe của host chưa tải nội dung swipe của một số tầng, không xác nhận được lịch sử vật lý; hãy tắt cold swipe trong cài đặt TauriTavern rồi tải lại.');
     }
     const swipes = value.swipes;
     if (swipes !== undefined && (!Array.isArray(swipes) || swipes.some(body => typeof body !== 'string'))) {

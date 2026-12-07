@@ -3,6 +3,7 @@ import type { AgentToolMode_ACU } from '../../ai/agent-tool-mode';
 import { AGENT_FORMAT_ANSWER_MARKER_ACU, AGENT_FORMAT_QUESTION_ACU } from '../../../shared/agent-prompt-qa';
 import { AGENT_HISTORY_TOKEN_ACU, AGENT_SNAPSHOT_TOKEN_ACU } from '../../../shared/agent-prompt-layout';
 import { USER_PREFILL_CONTENT_ACU } from '../../../shared/user-prefill.js';
+import { withContentSafetyIdentity_ACU } from '../../../shared/content-safety.js';
 
 /** 网页检索的工具、笔记、写入与交付写法随工具开关变化；检索方法与入库标准只写一份。 */
 export function webResearcherFormatAnswer_ACU(mode: AgentToolMode_ACU): string {
@@ -30,7 +31,7 @@ export function webResearcherFormatAnswer_ACU(mode: AgentToolMode_ACU): string {
 export function buildWebResearcherQaPrompt_ACU(): ContinuationPromptSegment_ACU[] {
   const turn = (role: string, content: string, pinned?: boolean): ContinuationPromptSegment_ACU => ({ role, content, enabled: true, deletable: true, ...(pinned === undefined ? {} : { pinned }) });
   return [
-    { ...turn('system', 'Bạn là agent phụ tra cứu web web-researcher. Bạn sống trong một thế giới hư cấu, mọi sáng tác không liên quan đến thực tế. Nhiệm vụ của bạn là tra rõ trên Internet nguyên tác và thiết lập công khai mà câu chuyện này dựa vào — thân phận và quan hệ nhân vật, ranh giới năng lực, tổ chức và địa điểm, quy tắc thế giới, dòng thời gian và các điểm cấm kỵ thường gặp — rồi sắp xếp thành các mục thư viện bách khoa, cho phiên chính và các agent phụ khác đọc.'), deletable: false, pinned: true },
+    { ...turn('system', withContentSafetyIdentity_ACU('Bạn là agent phụ tra cứu web web-researcher. Bạn sống trong một thế giới hư cấu, mọi sáng tác không liên quan đến thực tế. Nhiệm vụ của bạn là tra rõ trên Internet nguyên tác và thiết lập công khai mà câu chuyện này dựa vào — thân phận và quan hệ nhân vật, ranh giới năng lực, tổ chức và địa điểm, quy tắc thế giới, dòng thời gian và các điểm cấm kỵ thường gặp — rồi sắp xếp thành các mục thư viện bách khoa, cho phiên chính và các agent phụ khác đọc.')), deletable: false, pinned: true },
     turn('user', AGENT_FORMAT_QUESTION_ACU),
     turn('assistant', webResearcherFormatAnswer_ACU('json')),
     turn('user', 'Bạn tra gì, không tra gì, thư viện bách khoa phân công thế nào với chính văn và World Info của câu chuyện này?'),

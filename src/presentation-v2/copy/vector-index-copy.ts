@@ -10,30 +10,30 @@ export const vectorIndexCopy = {
   panels: {
     status: {
       title: "Trạng thái chỉ mục",
-      description: "Hiển thị thông tin chỉ mục hiện tại. Xóa bộ nhớ đệm chỉ xóa dữ liệu tạm; xóa chỉ mục thì phải dựng lại.",
+      description: "Hiển thị trạng thái chỉ mục hiện tại. Xóa bộ nhớ đệm chỉ xóa dữ liệu tạm; xóa chỉ mục thì cần dựng lại.",
     },
     keyword: {
       title: "Tạo từ khóa",
-      description: "Trước khi gửi, dùng AI nhẹ để tạo từ khóa hỗ trợ truy hồi. Nếu thất bại sẽ lùi về cách cũ, không ảnh hưởng việc gửi.",
+      description: "Trước khi gửi dùng AI nhẹ tạo từ khóa hỗ trợ truy hồi trí nhớ, thất bại cũng không ảnh hưởng việc gửi bình thường.",
     },
     api: {
       title: "Embedding / Rerank",
       description:
-        "Cấu hình vector dùng chung cho bảng vector và chế độ giao hỏa. Embedding phụ trách truy hồi vector; Rerank là tùy chọn tăng cường trong chế độ giao hỏa, và bắt buộc trong bảng vector.",
+        "Chế độ bảng vector và chế độ giao hỏa dùng chung cấu hình này. Embedding lo lọc sơ các ký ức liên quan; Rerank lo chọn lọc lần hai, tùy chọn ở chế độ giao hỏa, bắt buộc ở chế độ bảng vector.",
     },
     prompt: {
       title: "Prompt tạo từ khóa",
-      description: "Điều khiển cách AI hiểu từ khóa. Nên giữ mặc định.",
+      description: "Điều chỉnh cách AI rút từ khóa, nên giữ mặc định.",
     },
     recall: {
       title: "Tham số truy hồi",
       description:
-        "Điều khiển điều kiện bật truy hồi kỷ yếu, số mục chèn mỗi lần và số mục chèn cố định. Cấu hình sai (như giới hạn ứng viên < TopK) sẽ được tự sửa; nên giữ \"ngưỡng kích hoạt ≥ số mục cố định gần nhất + TopK\" để tránh làm việc vô ích.",
+        "Điều chỉnh kỷ yếu đạt bao nhiêu mục mới bật truy hồi, mỗi lần truy hồi mấy mục và cố định giữ lại mấy mục. Điền sai sẽ tự sửa; nên đặt “Ngưỡng kích hoạt ≥ số gần nhất cố định + số mục truy hồi mỗi lần”.",
     },
     archive: {
       title: "Lưu trữ và chia khối",
       description:
-        "Sau khi lưu kỷ yếu sẽ tự tách câu và tải lên theo lô. Giá trị càng nhỏ thì truy hồi càng tinh, số mảnh càng nhiều. Giới hạn đồng thời thấp sẽ làm việc lưu trữ chậm hơn.",
+        "Kỷ yếu sau khi lưu sẽ tự chia và lưu trữ. Chia càng nhỏ tìm càng chính xác, nhưng càng nhiều mảnh; giảm số yêu cầu đồng thời sẽ chậm hơn.",
     },
   },
 };

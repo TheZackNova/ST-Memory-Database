@@ -25,7 +25,9 @@ import {
   writeMessageIdentity_ACU,
   purgeManualRefillIncrementalSheetKeysFromStorageFrameV2_ACU,
   purgeManualRefillIncrementalSheetKeysFromMessage_ACU,
+  isEmptyV2StorageFrameShell_ACU,
   purgeSheetKeysFromMessage_ACU,
+  purgeSheetKeysFromMessageForIsolation_ACU,
   clearAllTableFields_ACU,
   hasAnyTableData_ACU,
   cloneIsolatedData_ACU,
@@ -290,6 +292,30 @@ describe('purgeSheetKeysFromMessage_ACU', () => {
 
   it('空 sheetKeys 返回 false', () => {
     expect(purgeSheetKeysFromMessage_ACU({}, [])).toBe(false);
+  });
+
+  it('清理同 key 全部 timeline 事件并保留其他表、隔离槽和 ordinal', () => {
+    const event = (sheetKey: string, ordinal: number) => ({
+      ordinal,
+      checkpoint: {
+        kind: 'sheet_full', sheetKey, createdAt: 1, reason: 'manual',
+        data: { name: sheetKey, content: [['row_id']] },
+        timeline: { kind: 'sheet_hide', activateAtMessageIndex: 0, afterSeq: 0 },
+      },
+    });
+    const events = [event('sheet_0', 0), event('sheet_1', 3), event('sheet_0', 5)];
+    const msg: any = { TavernDB_ACU_IsolatedData: {
+      tag1: { storageFrame: { version: 2, logEntries: [], sheetTimelineEvents: events } },
+      tag2: { storageFrame: { version: 2, logEntries: [], sheetTimelineEvents: structuredClone(events) } },
+    } };
+    const otherSlot = structuredClone(msg.TavernDB_ACU_IsolatedData.tag2);
+
+    expect(purgeSheetKeysFromMessageForIsolation_ACU(msg, 'tag1', ['sheet_0'])).toBe(true);
+    expect(msg.TavernDB_ACU_IsolatedData.tag1.storageFrame.sheetTimelineEvents).toEqual([events[1]]);
+    expect(msg.TavernDB_ACU_IsolatedData.tag2).toEqual(otherSlot);
+    expect(purgeSheetKeysFromMessage_ACU(msg, ['sheet_0'])).toBe(true);
+    expect(msg.TavernDB_ACU_IsolatedData.tag2.storageFrame.sheetTimelineEvents).toEqual([events[1]]);
+    expect(purgeSheetKeysFromMessage_ACU(msg, ['sheet_0'])).toBe(false);
   });
 
   it('从新版 IsolatedData 中删除 sheet', () => {
@@ -590,8 +616,29 @@ describe('purgeSheetKeysFromMessage_ACU', () => {
     expect(frame.headRevision).toBe('1:keep');
   });
 
-  it('完整删除裁空最后一个 V2 entry 时清除悬挂的 headRevision', () => {
-    const msg: any = {
+  it('完整删除裁空最后一个 V2 entry 时清除悬挂的 headRevision，空壳帧整体移除', () => {
+    const retainedMsg: any = {
+      TavernDB_ACU_IsolatedData: {
+        tag1: {
+          storageFrame: {
+            version: 2,
+            headRevision: '1:removed',
+            checkpoint: { kind: 'full', createdAt: 1, reason: 'init', data: { sheet_1: { name: '保留表' } } },
+            logEntries: [{
+              seq: 1, commitRevision: '1:removed', filledSheetKeys: ['sheet_0'],
+              operations: [{ kind: 'sheet_replace', sheetKey: 'sheet_0', sheet: { name: '删除表' }, reason: 'manual_crud' }],
+            }],
+          },
+        },
+      },
+    };
+
+    expect(purgeSheetKeysFromMessage_ACU(retainedMsg, ['sheet_0'])).toBe(true);
+    const frame = retainedMsg.TavernDB_ACU_IsolatedData.tag1.storageFrame;
+    expect(frame.logEntries).toEqual([]);
+    expect(frame.headRevision).toBeNull();
+
+    const emptiedMsg: any = {
       TavernDB_ACU_IsolatedData: {
         tag1: {
           storageFrame: {
@@ -606,10 +653,8 @@ describe('purgeSheetKeysFromMessage_ACU', () => {
       },
     };
 
-    expect(purgeSheetKeysFromMessage_ACU(msg, ['sheet_0'])).toBe(true);
-    const frame = msg.TavernDB_ACU_IsolatedData.tag1.storageFrame;
-    expect(frame.logEntries).toEqual([]);
-    expect(frame.headRevision).toBeNull();
+    expect(purgeSheetKeysFromMessage_ACU(emptiedMsg, ['sheet_0'])).toBe(true);
+    expect(emptiedMsg.TavernDB_ACU_IsolatedData).toBeUndefined();
   });
 
 
@@ -828,8 +873,41 @@ describe('purgeSheetKeysFromMessage_ACU', () => {
 
 });
 
-  it('Task5：checkpoint.data 无任何 sheet 键且无 manualRefillProgress 时移除 checkpoint（frame 退回无锚点形态）', () => {
-    const msg: any = {
+  it('Task5：checkpoint.data 裁空后移除 checkpoint；有剩余日志时保留帧，全部裁空时不留空 V2 壳', () => {
+    const withRemainingLog: any = {
+      TavernDB_ACU_IsolatedData: {
+        tag1: {
+          storageFrame: {
+            version: 2,
+            headRevision: '2:keep',
+            checkpoint: {
+              kind: 'full',
+              createdAt: 1,
+              reason: 'init',
+              data: { sheet_0: { name: '被删表' } },
+            },
+            logEntries: [
+              {
+                seq: 1, commitRevision: '1:removed', filledSheetKeys: ['sheet_0'], changedSheetKeys: ['sheet_0'],
+                operations: [{ kind: 'sheet_replace', sheetKey: 'sheet_0', sheet: { name: '被删表' }, reason: 'manual_crud' }],
+              },
+              {
+                seq: 2, commitRevision: '2:keep', filledSheetKeys: ['sheet_1'], changedSheetKeys: ['sheet_1'],
+                operations: [{ kind: 'sheet_replace', sheetKey: 'sheet_1', sheet: { name: '保留表' }, reason: 'manual_crud' }],
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    expect(purgeSheetKeysFromMessage_ACU(withRemainingLog, ['sheet_0'])).toBe(true);
+    const retainedFrame = withRemainingLog.TavernDB_ACU_IsolatedData.tag1.storageFrame;
+    expect(retainedFrame.checkpoint).toBeUndefined();
+    expect(retainedFrame.logEntries).toHaveLength(1);
+    expect(retainedFrame.headRevision).toBe('2:keep');
+
+    const fullyEmptied: any = {
       TavernDB_ACU_IsolatedData: {
         tag1: {
           storageFrame: {
@@ -850,11 +928,8 @@ describe('purgeSheetKeysFromMessage_ACU', () => {
       },
     };
 
-    expect(purgeSheetKeysFromMessage_ACU(msg, ['sheet_0'])).toBe(true);
-    const frame = msg.TavernDB_ACU_IsolatedData.tag1.storageFrame;
-    expect(frame.checkpoint).toBeUndefined();
-    expect(frame.logEntries).toEqual([]);
-    expect(frame.headRevision).toBeNull();
+    expect(purgeSheetKeysFromMessage_ACU(fullyEmptied, ['sheet_0'])).toBe(true);
+    expect(fullyEmptied.TavernDB_ACU_IsolatedData).toBeUndefined();
   });
 
   it('Task5 负例：checkpoint.data 仍有其他 sheet 键时保留 checkpoint', () => {
@@ -910,6 +985,221 @@ describe('purgeSheetKeysFromMessage_ACU', () => {
     const frame = msg.TavernDB_ACU_IsolatedData.tag1.storageFrame;
     expect(frame.checkpoint).toBeDefined();
     expect(frame.checkpoint.manualRefillProgress).toBeDefined();
+  });
+
+  it('Issue #83A：按表删除裁空最后一张表后移除空 V2 storageFrame、空标签槽与空 IsolatedData', () => {
+    const msg: any = {
+      TavernDB_ACU_IsolatedData: {
+        '': {
+          _acu_storage_version: 2,
+          independentData: {},
+          modifiedKeys: [],
+          updateGroupKeys: [],
+          storageFrame: {
+            version: 2,
+            headRevision: '1:removed',
+            checkpoint: {
+              kind: 'full',
+              createdAt: 1,
+              reason: 'init',
+              data: { mate: { type: 'acu', version: 1 }, sheet_0: { name: '唯一表', content: [['row_id'], ['1']] } },
+            },
+            perSheetCheckpoints: {
+              sheet_0: { kind: 'sheet_full', createdAt: 1, reason: 'manual', sheetKey: 'sheet_0', data: { name: '唯一表' } },
+            },
+            sheetTimelineEvents: [
+              { ordinal: 0, checkpoint: { kind: 'sheet_full', createdAt: 1, reason: 'manual', sheetKey: 'sheet_0', data: { name: '唯一表' } } },
+            ],
+            logEntries: [{
+              seq: 1,
+              commitRevision: '1:removed',
+              filledSheetKeys: ['sheet_0'],
+              changedSheetKeys: ['sheet_0'],
+              operations: [{ kind: 'row_upsert', sheetKey: 'sheet_0', rowId: '1', cells: ['1'] }],
+            }],
+          },
+        },
+      },
+    };
+
+    expect(purgeSheetKeysFromMessageForIsolation_ACU(msg, '', ['sheet_0'])).toBe(true);
+    expect(msg.TavernDB_ACU_IsolatedData).toBeUndefined();
+  });
+
+  it('Issue #83A：清空当前隔离槽的 V2 空壳时保留其他隔离槽，且支持 JSON 字符串容器', () => {
+    const otherSlot = { _acu_storage_version: 2, storageFrame: { version: 2, logEntries: [{ seq: 1, filledSheetKeys: ['sheet_0'] }] } };
+    const msg: any = {
+      TavernDB_ACU_IsolatedData: JSON.stringify({
+        '': {
+          _acu_storage_version: 2,
+          storageFrame: {
+            version: 2,
+            logEntries: [{
+              seq: 1,
+              filledSheetKeys: ['sheet_0'],
+              operations: [{ kind: 'row_upsert', sheetKey: 'sheet_0', rowId: '1', cells: ['1'] }],
+            }],
+          },
+        },
+        other: otherSlot,
+      }),
+    };
+
+    expect(purgeSheetKeysFromMessageForIsolation_ACU(msg, '', ['sheet_0'])).toBe(true);
+    expect(msg.TavernDB_ACU_IsolatedData).toEqual({ other: otherSlot });
+  });
+
+  it('Issue #83A 边界保护：绝不把合法 header-only 根、空 checkpoint、清空事件、重填进度、未知字段或损坏容器当空删除', () => {
+    // 1. 合法 header-only 根（删除另一张表后仍保留 header-only 根）
+    const headerOnlyMsg: any = {
+      TavernDB_ACU_IsolatedData: {
+        '': {
+          _acu_storage_version: 2,
+          storageFrame: {
+            version: 2,
+            checkpoint: {
+              kind: 'full',
+              createdAt: 1,
+              reason: 'init',
+              data: {
+                mate: { type: 'acu', version: 1 },
+                sheet_0: { name: '被删表', content: [['row_id', '值']] },
+                sheet_1: { name: '保留表头根', content: [['row_id', '值']] },
+              },
+            },
+            logEntries: [],
+          },
+        },
+      },
+    };
+    expect(purgeSheetKeysFromMessageForIsolation_ACU(headerOnlyMsg, '', ['sheet_0'])).toBe(true);
+    expect(headerOnlyMsg.TavernDB_ACU_IsolatedData[''].storageFrame.checkpoint.data.sheet_1).toBeDefined();
+
+    // 2. 既有空 checkpoint（不含目标表）不能被当空删除
+    const emptyCheckpointMsg: any = {
+      TavernDB_ACU_IsolatedData: {
+        '': {
+          _acu_storage_version: 2,
+          storageFrame: {
+            version: 2,
+            checkpoint: { kind: 'full', data: {} },
+            logEntries: [],
+          },
+        },
+      },
+    };
+    expect(purgeSheetKeysFromMessageForIsolation_ACU(emptyCheckpointMsg, '', ['sheet_0'])).toBe(false);
+    expect(emptyCheckpointMsg.TavernDB_ACU_IsolatedData[''].storageFrame.checkpoint).toEqual({ kind: 'full', data: {} });
+
+    // 3. 清空事件（frame.event）不能被当空删除
+    const clearEventMsg: any = {
+      TavernDB_ACU_IsolatedData: {
+        '': {
+          _acu_storage_version: 2,
+          storageFrame: {
+            version: 2,
+            event: { kind: 'clear', filledSheetKeys: ['sheet_0'] },
+            logEntries: [{ seq: 1, filledSheetKeys: ['sheet_0'], operations: [{ kind: 'row_upsert', sheetKey: 'sheet_0', rowId: '1', cells: ['1'] }] }],
+          },
+        },
+      },
+    };
+    expect(purgeSheetKeysFromMessageForIsolation_ACU(clearEventMsg, '', ['sheet_0'])).toBe(true);
+    expect(clearEventMsg.TavernDB_ACU_IsolatedData[''].storageFrame.event).toEqual({ kind: 'clear', filledSheetKeys: [] });
+
+    // 4. 重填进度（frame.manualRefillProgress）不能被当空删除
+    const progressMsg: any = {
+      TavernDB_ACU_IsolatedData: {
+        '': {
+          _acu_storage_version: 2,
+          storageFrame: {
+            version: 2,
+            manualRefillProgress: {
+              kind: 'manual_refill',
+              version: 2,
+              status: 'in_progress',
+              selectedSheetKeys: ['sheet_0'],
+              completedSheetMessageIndexByKey: { sheet_0: 1 },
+            },
+            logEntries: [],
+          },
+        },
+      },
+    };
+    expect(purgeSheetKeysFromMessageForIsolation_ACU(progressMsg, '', ['sheet_0'])).toBe(true);
+    expect(progressMsg.TavernDB_ACU_IsolatedData[''].storageFrame.manualRefillProgress.status).toBe('complete');
+
+    // 5. storageFrame 上的未知字段不能被当空删除
+    const unknownFrameFieldMsg: any = {
+      TavernDB_ACU_IsolatedData: {
+        '': {
+          _acu_storage_version: 2,
+          storageFrame: {
+            version: 2,
+            customFutureFlag: 'preserve-me',
+            logEntries: [{ seq: 1, filledSheetKeys: ['sheet_0'], operations: [{ kind: 'row_upsert', sheetKey: 'sheet_0', rowId: '1', cells: ['1'] }] }],
+          },
+        },
+      },
+    };
+    expect(purgeSheetKeysFromMessageForIsolation_ACU(unknownFrameFieldMsg, '', ['sheet_0'])).toBe(true);
+    expect(unknownFrameFieldMsg.TavernDB_ACU_IsolatedData[''].storageFrame.customFutureFlag).toBe('preserve-me');
+
+    // 6. tagData 上的未知字段与向量 metadata：移除空 storageFrame 但保留该字段且不留悬空 _acu_storage_version=2
+    const unknownTagFieldMsg: any = {
+      TavernDB_ACU_IsolatedData: {
+        '': {
+          _acu_storage_version: 2,
+          customTagField: { keep: true },
+          storageFrame: {
+            version: 2,
+            logEntries: [{ seq: 1, filledSheetKeys: ['sheet_0'], operations: [{ kind: 'row_upsert', sheetKey: 'sheet_0', rowId: '1', cells: ['1'] }] }],
+          },
+        },
+      },
+    };
+    expect(purgeSheetKeysFromMessageForIsolation_ACU(unknownTagFieldMsg, '', ['sheet_0'])).toBe(true);
+    expect(unknownTagFieldMsg.TavernDB_ACU_IsolatedData['']).toEqual({ customTagField: { keep: true } });
+
+    // 7. 损坏/无法解析的 IsolatedData 字符串（parseIsolatedDataField 返回 null）必须原样保留
+    const corruptMsg: any = {
+      TavernDB_ACU_IsolatedData: '{corrupt-json',
+    };
+    expect(purgeSheetKeysFromMessageForIsolation_ACU(corruptMsg, '', ['sheet_0'])).toBe(false);
+    expect(corruptMsg.TavernDB_ACU_IsolatedData).toBe('{corrupt-json');
+  });
+
+  it('isEmptyV2StorageFrameShell_ACU 严格白名单判定空壳与受保护/损坏帧', () => {
+    expect(isEmptyV2StorageFrameShell_ACU({ version: 2, logEntries: [] })).toBe(true);
+    expect(isEmptyV2StorageFrameShell_ACU({
+      version: 2,
+      headRevision: null,
+      perSheetCheckpoints: {},
+      sheetTimelineEvents: [],
+      logEntries: [],
+    })).toBe(true);
+    expect(isEmptyV2StorageFrameShell_ACU({ version: 2, checkpoint: undefined, logEntries: [] })).toBe(true);
+
+    // 非空 / 受保护 / 损坏一律返回 false
+    expect(isEmptyV2StorageFrameShell_ACU(null)).toBe(false);
+    expect(isEmptyV2StorageFrameShell_ACU({ version: 1, logEntries: [] })).toBe(false);
+    expect(isEmptyV2StorageFrameShell_ACU({ version: 2, logEntries: 'broken' })).toBe(false);
+    expect(isEmptyV2StorageFrameShell_ACU({ version: 2, logEntries: [{ seq: 1 }] })).toBe(false);
+    expect(isEmptyV2StorageFrameShell_ACU({ version: 2, headRevision: 'rev-1', logEntries: [] })).toBe(false);
+    expect(isEmptyV2StorageFrameShell_ACU({ version: 2, checkpoint: {}, logEntries: [] })).toBe(false);
+    expect(isEmptyV2StorageFrameShell_ACU({ version: 2, checkpoint: null, logEntries: [] })).toBe(false);
+    expect(isEmptyV2StorageFrameShell_ACU({
+      version: 2,
+      checkpoint: { kind: 'full', reason: 'init', data: { mate: { type: 'acu' }, sheet_0: { content: [['row_id']] } } },
+      logEntries: [],
+    })).toBe(false);
+    expect(isEmptyV2StorageFrameShell_ACU({ version: 2, event: { kind: 'clear' }, logEntries: [] })).toBe(false);
+    expect(isEmptyV2StorageFrameShell_ACU({ version: 2, manualRefillProgress: { status: 'complete' }, logEntries: [] })).toBe(false);
+    expect(isEmptyV2StorageFrameShell_ACU({ version: 2, summaryVectorIndexFrame: { version: 3, logEntries: [] }, logEntries: [] })).toBe(false);
+    expect(isEmptyV2StorageFrameShell_ACU({ version: 2, perSheetCheckpoints: { sheet_0: {} }, logEntries: [] })).toBe(false);
+    expect(isEmptyV2StorageFrameShell_ACU({ version: 2, perSheetCheckpoints: null, logEntries: [] })).toBe(false);
+    expect(isEmptyV2StorageFrameShell_ACU({ version: 2, sheetTimelineEvents: [{}], logEntries: [] })).toBe(false);
+    expect(isEmptyV2StorageFrameShell_ACU({ version: 2, unknownFutureKey: null, logEntries: [] })).toBe(false);
   });
 
 
@@ -1509,6 +1799,62 @@ describe('purgeManualRefillIncrementalSheetKeysFromMessage_ACU', () => {
     expect(msg.TavernDB_ACU_IsolatedData.tag1.storageFrame.logEntries).toEqual([]);
   });
 
+  it('timeline-only 旧身份按同名扩展删除范围，其他隔离区不参与', () => {
+    const event = (sheetKey: string, name: string, tableName: string) => ({
+      ordinal: 0,
+      checkpoint: {
+        kind: 'sheet_full', sheetKey, createdAt: 1, reason: 'manual',
+        data: { uid: sheetKey, name, sourceData: { ddl: `CREATE TABLE ${tableName} (row_id TEXT)` } },
+        timeline: { kind: 'sheet_hide', activateAtMessageIndex: 0, afterSeq: 0 },
+      },
+    });
+    const chat = [{ is_user: false, TavernDB_ACU_IsolatedData: {
+      tag1: { storageFrame: { version: 2, logEntries: [], sheetTimelineEvents: [
+        event('sheet_old', '主角信息表', 'legacy_character'),
+        { ...event('sheet_near', '主角信息', 'near_character'), ordinal: 1 },
+      ] } },
+      tag2: { storageFrame: { version: 2, logEntries: [], sheetTimelineEvents: [
+        event('sheet_other_scope', '主角信息表', 'other_scope_character'),
+      ] } },
+    } }];
+    const before = structuredClone(chat);
+
+    const aliases = collectSheetIdentityAliasesForPurge_ACU(chat, 'tag1', ['sheet_current'], {
+      sheet_current: { uid: 'sheet_current', name: '主角信息表', content: [['row_id']] },
+    });
+
+    expect(aliases.sheetKeys).toEqual(['sheet_current', 'sheet_old']);
+    expect(aliases.sqlTableNames).toContain('legacy_character');
+    expect(aliases.sqlTableNames).not.toContain('near_character');
+    expect(aliases.sqlTableNames).not.toContain('other_scope_character');
+    expect(chat).toEqual(before);
+  });
+
+  it('增量预清除从 timeline 推导物理 SQL 名，保留全部事件和非目标语句', () => {
+    const events = [0, 4].map(ordinal => ({ ordinal, checkpoint: {
+      kind: 'sheet_full', sheetKey: 'sheet_0', createdAt: ordinal + 1, reason: 'manual',
+      data: { uid: 'chronicle', name: '纪要表', sourceData: { ddl: 'CREATE TABLE chronicle (row_id TEXT)' } },
+      timeline: { kind: ordinal ? 'sheet_reveal' : 'sheet_hide', activateAtMessageIndex: 0, afterSeq: ordinal ? 1 : 0 },
+    } }));
+    const frame = { version: 2, sheetTimelineEvents: events, logEntries: [{ seq: 1, operations: [{
+      kind: 'sql_batch', statements: [
+        'UPDATE chronicle SET value = ? WHERE row_id = ?',
+        'UPDATE quest_log SET value = ? WHERE row_id = ?',
+      ], params: [['target', 'r1'], ['keep', 'q1']],
+    }] }] };
+    const before = structuredClone(events);
+    const msg: any = { TavernDB_ACU_IsolatedData: { tag1: { storageFrame: frame } } };
+
+    expect(purgeManualRefillIncrementalSheetKeysFromMessage_ACU(msg, 'tag1', ['sheet_0'])).toBe(true);
+    const persistedFrame = msg.TavernDB_ACU_IsolatedData.tag1.storageFrame;
+    expect(persistedFrame).not.toBe(frame);
+    expect(persistedFrame.sheetTimelineEvents).toEqual(before);
+    expect(persistedFrame.logEntries[0].operations).toEqual([{
+      kind: 'sql_batch', statements: ['UPDATE quest_log SET value = ? WHERE row_id = ?'], params: [['keep', 'q1']],
+    }]);
+    expect(frame.logEntries[0].operations[0].statements).toHaveLength(2);
+  });
+
   it('使用跨 frame 汇总的 SQL 表名裁剪当前 log-only frame，并保留其他表语句与 params', () => {
     const msg: any = {
       TavernDB_ACU_IsolatedData: {
@@ -2079,5 +2425,73 @@ describe('patchIsolatedTagMetadata_ACU', () => {
     const tagData = msg.TavernDB_ACU_IsolatedData.tag1;
     expect(tagData.storageFrame).toEqual(original.storageFrame);
     expect(tagData.independentData).toEqual(original.independentData);
+  });
+});
+
+describe('Issue #83B manualRefillSessionV1 按表清理与空壳回收保护', () => {
+  const makeSession = (sheets: string[]) => ({
+    version: 1,
+    kind: 'manual_refill_session',
+    runId: 'run-83b',
+    isolationKey: 'tag1',
+    status: 'in_progress',
+    rangeIndices: [1, 3],
+    targetSheetKeys: [...sheets],
+    templateFingerprint: 'tpl-fp',
+    batchSize: 1,
+    perSheetProgress: Object.fromEntries(
+      sheets.map(k => [k, { lastCommittedMessageIndex: 1, committedBatchCount: 1, updatedAt: 100 }]),
+    ),
+    createdAt: 100,
+    updatedAt: 100,
+  });
+
+  it('按表裁剪部分目标表时只移除已删表，保留其余表会话且不误回收 tag 槽', () => {
+    const msg: any = {
+      TavernDB_ACU_IsolatedData: {
+        tag1: {
+          _acu_storage_version: 2,
+          storageFrame: {
+            version: 2,
+            logEntries: [{
+              seq: 1,
+              filledSheetKeys: ['sheet_0'],
+              changedSheetKeys: ['sheet_0'],
+              operations: [{ kind: 'row_upsert', sheetKey: 'sheet_0', rowId: 'r1', cells: ['r1'] }],
+            }],
+          },
+          manualRefillSessionV1: makeSession(['sheet_0', 'sheet_1']),
+        },
+      },
+    };
+
+    expect(purgeSheetKeysFromMessageForIsolation_ACU(msg, 'tag1', ['sheet_0'])).toBe(true);
+    // storageFrame 空壳被回收，但因 manualRefillSessionV1 仍有 sheet_1，tag1 必须保留。
+    expect(msg.TavernDB_ACU_IsolatedData.tag1.storageFrame).toBeUndefined();
+    expect(msg.TavernDB_ACU_IsolatedData.tag1.manualRefillSessionV1.targetSheetKeys).toEqual(['sheet_1']);
+    expect(Object.keys(msg.TavernDB_ACU_IsolatedData.tag1.manualRefillSessionV1.perSheetProgress)).toEqual(['sheet_1']);
+  });
+
+  it('裁剪最后一张表后移除 manualRefillSessionV1 并回收空壳隔离槽', () => {
+    const msg: any = {
+      TavernDB_ACU_IsolatedData: {
+        tag1: {
+          _acu_storage_version: 2,
+          storageFrame: {
+            version: 2,
+            logEntries: [{
+              seq: 1,
+              filledSheetKeys: ['sheet_0'],
+              changedSheetKeys: ['sheet_0'],
+              operations: [{ kind: 'row_upsert', sheetKey: 'sheet_0', rowId: 'r1', cells: ['r1'] }],
+            }],
+          },
+          manualRefillSessionV1: makeSession(['sheet_0']),
+        },
+      },
+    };
+
+    expect(purgeSheetKeysFromMessage_ACU(msg, ['sheet_0'])).toBe(true);
+    expect(msg.TavernDB_ACU_IsolatedData).toBeUndefined();
   });
 });

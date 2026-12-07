@@ -2,7 +2,7 @@
   <div class="acu-viz-table-management" data-acu-visualizer-table-management>
     <AcuPanel
       title="Quản lý bảng"
-      description="Dùng để chỉnh thứ tự, thêm và xóa bảng trong cả bộ CSDL. Thay đổi chỉ vào bản nháp của trình chỉnh sửa, trước khi lưu sẽ không ghi lại vào cuộc trò chuyện hiện tại hay mẫu toàn cục; nếu lỡ xóa bảng, có thể hủy đóng hoặc tải lại trước khi lưu."
+      description="Chỉnh thứ tự bảng, thêm hoặc xóa bảng. Trước khi lưu chỉ có hiệu lực trong bản nháp, xóa nhầm có thể hủy đóng hoặc tải lại trước khi lưu."
     >
       <template #actions>
         <AcuBadge variant="neutral">{{ sheetItems.length }} bảng</AcuBadge>

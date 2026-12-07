@@ -59,6 +59,9 @@ export const OVERVIEW_COLUMN_NAME_ACU = OVERVIEW_COLUMN_NAMES_ACU[0];
 export function isIndexCodeColumnName_ACU(header) { return matchesAnyName_ACU(header, INDEX_CODE_COLUMN_NAMES_ACU); }
 export function isOverviewColumnName_ACU(header) { return matchesAnyName_ACU(header, OVERVIEW_COLUMN_NAMES_ACU); }
 
+export const TIME_SPAN_COLUMN_NAMES_ACU = Object.freeze(['Khoảng thời gian', '时间跨度', '时间']);
+export function isTimeSpanColumnName_ACU(header) { return matchesAnyName_ACU(header, TIME_SPAN_COLUMN_NAMES_ACU); }
+
 /** Vị trí cột đầu tiên có tên thuộc danh sách bí danh, theo thứ tự ưu tiên của danh sách; không có thì -1. */
 export function findColumnIndexByNames_ACU(headers, names) {
   if (!Array.isArray(headers)) return -1;

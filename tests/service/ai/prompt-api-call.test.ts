@@ -2,7 +2,7 @@
  * tests/service/ai/prompt-api-call.test.ts
  * AI API 调用 — prompt 组装 + 流式/非流式响应处理 单元测试
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const {
   mockSettings,
@@ -102,6 +102,7 @@ vi.mock('../../../src/data/gateways/ai-gateway', () => ({
   generateRaw_ACU: mockGenerateRaw,
   sendConnectionManagerRequest_ACU: mockSendConnectionManagerRequest,
   triggerSlash_ACU: mockTriggerSlash,
+  triggerSlashBypassTakeover_ACU: mockTriggerSlash,
   getConnectionManagerProfiles_ACU: mockGetConnectionManagerProfiles,
   getHostRequestHeaders_ACU: mockGetHostRequestHeaders,
   // 原有酒馆连接用例断言三参调用，默认视为不可携带工具的配置。
@@ -147,6 +148,8 @@ import {
   handleApiResponse_ACU,
   RetryableAiResponseError_ACU,
 } from '../../../src/service/ai/prompt-builder/prompt-api-call';
+import * as aiGateway from '../../../src/data/gateways/ai-gateway';
+
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -160,10 +163,6 @@ beforeEach(() => {
   mockSettings.tableContextExcludeRules = [];
   mockSettings.streamingEnabled = false;
   mockSettings.promptTemplateSettings = { enabled: true };
-  // strict JSON 相关字段必须逐用例复位，否则前面用例开启后会污染后续用例。
-  mockSettings.strictJsonTableFillEnabled = false;
-  delete mockSettings.strictJsonCharCardPrompt;
-  delete mockSettings.strictJsonSqlCharCardPrompt;
 
   mockApplyExcludeRulesToText.mockImplementation((text: string) => text);
   mockGetApiConfigByPreset.mockReturnValue({
@@ -441,9 +440,14 @@ describe('extractAiUsageMetadata_ACU', () => {
 
 // ═══ callCustomOpenAI_ACU — prompt 组装 ═══
 describe('callCustomOpenAI_ACU — prompt 组装', () => {
-  it('占位符 $0/$1/$4/$6/$8/$9/$U/$C 被正确替换', async () => {
+  it.each([false, true])('占位符被正确替换，纠错历史保真且原 AI 预填充保持最后（重试=$retry）', async retry => {
+    const retryHistory = [
+      { response: '第一次回复 $0\n<tableEdit>未闭合', error: '缺少闭合标签' },
+      { response: '第二次回复 $U', error: '字段索引错误' },
+    ];
     mockSettings.charCardPrompt = [
       { role: 'USER', content: '表格:$0 消息:$1 世界书:$4 剧情:$6 额外:$8 内部已排除世界书:$9/$9 用户:$U 角色:$C' },
+      { role: 'AI', content: '原始预填充' },
     ];
     mockGetApiConfigByPreset.mockReturnValue({
       apiMode: 'custom',
@@ -458,6 +462,8 @@ describe('callCustomOpenAI_ACU — prompt 组装', () => {
       worldbookContent: '世界书数据',
       worldbookDatabaseExcludedContent: '仅保留非内部条目',
       manualExtraHint: '额外提示',
+    }, null, {
+      tableFillRetryHistory: retry ? retryHistory : [],
     });
 
     expect(result).toBe('AI回复');
@@ -474,6 +480,18 @@ describe('callCustomOpenAI_ACU — prompt 组装', () => {
     expect(content).toContain('角色描述');
     expect(content).not.toContain('$0');
     expect(content).not.toContain('$U');
+    expect(calledMessages.map((message: any) => message.role)).toEqual(
+      retry ? ['user', 'assistant', 'user', 'assistant', 'user', 'assistant'] : ['user', 'assistant'],
+    );
+    expect(calledMessages[calledMessages.length - 1]).toEqual({ role: 'assistant', content: '原始预填充' });
+    if (retry) {
+      expect(calledMessages[1]).toEqual({ role: 'assistant', content: retryHistory[0].response });
+      expect(calledMessages[3]).toEqual({ role: 'assistant', content: retryHistory[1].response });
+      expect(calledMessages[2].content).toContain('具体报错：缺少闭合标签');
+      expect(calledMessages[4].content).toContain('具体报错：字段索引错误');
+      expect(calledMessages[4].content).toContain('修正要求');
+      expect(calledMessages[4].content).toContain('完整闭合的 <tableEdit>');
+    }
   });
 
   it('if seed 优先使用 prepare 阶段冻结的填表上下文范围', async () => {
@@ -572,6 +590,60 @@ describe('callCustomOpenAI_ACU — prompt 组装', () => {
     delete (globalThis as any).EjsTemplate;
   });
 
+  it.each(['resolve', 'reject'])('取消挂起的 EJS 等待，迟到 %s 不再发请求', async outcome => {
+    const controller = new AbortController();
+    let release!: (value: string) => void;
+    let fail!: (error: Error) => void;
+    let entered!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const pending = new Promise<string>((resolve, reject) => { release = resolve; fail = reject; });
+    vi.stubGlobal('EjsTemplate', { evalTemplate: vi.fn(() => { entered(); return pending; }) });
+    try {
+      const request = callCustomOpenAI_ACU({}, controller);
+      const rejected = expect(request).rejects.toMatchObject({ name: 'AbortError' });
+      await started;
+      controller.abort();
+      await rejected;
+      expect(mockUntrackAbortController).toHaveBeenCalledWith(controller);
+      if (outcome === 'resolve') release('迟到模板');
+      else fail(new Error('迟到失败'));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(mockGenerateRaw).not.toHaveBeenCalled();
+      expect(mockFetch).not.toHaveBeenCalled();
+    } finally {
+      delete (globalThis as any).EjsTemplate;
+    }
+  });
+
+  it('已取消的调用不启动模板或网络', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const evaluate = vi.fn();
+    vi.stubGlobal('EjsTemplate', { evalTemplate: evaluate });
+    try {
+      await expect(callCustomOpenAI_ACU({}, controller)).rejects.toMatchObject({ name: 'AbortError' });
+      expect(evaluate).not.toHaveBeenCalled();
+      expect(mockGenerateRaw).not.toHaveBeenCalled();
+    } finally {
+      delete (globalThis as any).EjsTemplate;
+    }
+  });
+
+  it.each(['Error', 'AbortError'])('模板 %s 保留普通回退与取消分类', async name => {
+    const error = Object.assign(new Error('模板失败'), { name });
+    vi.stubGlobal('EjsTemplate', { evalTemplate: vi.fn().mockRejectedValue(error) });
+    mockGenerateRaw.mockResolvedValue('AI回复');
+    try {
+      if (name === 'AbortError') {
+        await expect(callCustomOpenAI_ACU({})).rejects.toBe(error);
+        expect(mockGenerateRaw).not.toHaveBeenCalled();
+      } else await expect(callCustomOpenAI_ACU({})).resolves.toBe('AI回复');
+    } finally {
+      delete (globalThis as any).EjsTemplate;
+    }
+  });
+
   it('$9 按填表上下文排除规则过滤', async () => {
     mockSettings.charCardPrompt = [{ role: 'USER', content: '$9' }];
     mockSettings.tableContextExcludeRules = ['已排除'];
@@ -616,6 +688,63 @@ describe('callCustomOpenAI_ACU — useMainApi 模式', () => {
     mockGenerateRaw.mockResolvedValue(42);
     await expect(callCustomOpenAI_ACU({})).rejects.toThrow('未返回预期的文本响应');
   });
+
+  describe('forceDirectApi 不得绕过 useMainApi（#87）', () => {
+    const staleMainApiPreset = {
+      apiMode: 'custom',
+      apiConfig: { sendViaTavern: true, useMainApi: true, url: 'https://stale.example.com', model: 'stale-model', apiKey: 'sk-stale', max_tokens: 4096 },
+      tavernProfile: '',
+    };
+
+    afterEach(() => {
+      vi.mocked(aiGateway.isMainApiChatCompletionAvailable_ACU).mockReturnValue(false);
+    });
+
+    it('残留 url/model 且主连接为 Chat Completion：走主连接文本路径，不触碰独立端点', async () => {
+      mockGetApiConfigByPreset.mockReturnValue(staleMainApiPreset);
+      vi.mocked(aiGateway.isMainApiChatCompletionAvailable_ACU).mockReturnValue(true);
+      vi.mocked(aiGateway.sendMainApiChatCompletionRequest_ACU).mockResolvedValue({ choices: [{ message: { content: '  主连接回复  ' } }] });
+
+      const result = await callCustomOpenAI_ACU({}, null, { forceDirectApi: true, skipProfileSwitch: true });
+
+      expect(result).toBe('主连接回复');
+      expect(aiGateway.sendMainApiChatCompletionRequest_ACU).toHaveBeenCalledTimes(1);
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(mockBuildCustomBody).not.toHaveBeenCalled();
+      expect(mockGenerateRaw).not.toHaveBeenCalled();
+    });
+
+    it('残留 url/model 且主连接非 Chat Completion：走 generateRaw，不触碰独立端点', async () => {
+      mockGetApiConfigByPreset.mockReturnValue(staleMainApiPreset);
+      vi.mocked(aiGateway.isMainApiChatCompletionAvailable_ACU).mockReturnValue(false);
+      mockGenerateRaw.mockResolvedValue('  raw回复  ');
+
+      const result = await callCustomOpenAI_ACU({}, null, { forceDirectApi: true, skipProfileSwitch: true });
+
+      expect(result).toBe('raw回复');
+      expect(mockGenerateRaw).toHaveBeenCalledTimes(1);
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(mockBuildCustomBody).not.toHaveBeenCalled();
+      expect(aiGateway.sendMainApiChatCompletionRequest_ACU).not.toHaveBeenCalled();
+    });
+
+    it('隔离快照启用了主 API：fail-closed 抛错并说明原因，零网络请求', async () => {
+      const request = callCustomOpenAI_ACU({}, null, {
+        isolatedSnapshot: true,
+        forceDirectApi: true,
+        skipProfileSwitch: true,
+        tableApiPreset: 'snap',
+        apiPresetSnapshot: staleMainApiPreset,
+      });
+
+      await expect(request).rejects.toThrow('API chính');
+      await expect(request).rejects.toThrow('không thể dùng cho điền bảng cô lập');
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(mockGenerateRaw).not.toHaveBeenCalled();
+      expect(aiGateway.sendMainApiChatCompletionRequest_ACU).not.toHaveBeenCalled();
+    });
+  });
+
 });
 
 // ═══ callCustomOpenAI_ACU — custom fetch 模式 ═══
@@ -686,29 +815,12 @@ describe('callCustomOpenAI_ACU — custom fetch 模式', () => {
     expect(overrides.stripModelPrefix).toBe(false);
   });
 
-  it('strict JSON 模式下 custom 直连路径把 json_schema response_format 传入请求体组装', async () => {
-    mockSettings.strictJsonTableFillEnabled = true;
-    mockSettings.strictJsonCharCardPrompt = [
-      { role: 'USER', content: '严格 $0' },
-    ];
-    mockFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ choices: [{ message: { content: '{"format":"table_edit_ops_v1","ops":[]}' } }] }),
+  it.each(['gpt-4', 'deepseek-chat'])('custom 直连填表 %s 不传 responseFormat', async (model) => {
+    mockGetApiConfigByPreset.mockReturnValue({
+      apiMode: 'custom',
+      apiConfig: { sendViaTavern: true, useMainApi: false, url: 'https://api.example.com', model },
+      tavernProfile: '',
     });
-    const result = await callCustomOpenAI_ACU({ tableDataText: '表格' }, null, {
-      tableData: { sheet_0: { uid: 'sheet_0', name: '表', content: [['row_id', 'name']] } },
-      targetSheetKeys: ['sheet_0'],
-    });
-    expect(result).toBe('{"format":"table_edit_ops_v1","ops":[]}');
-    expect(mockFetch).toHaveBeenCalledTimes(1);
-    const overrides = mockBuildCustomBody.mock.calls[mockBuildCustomBody.mock.calls.length - 1][2];
-    expect(overrides.responseFormat).toMatchObject({ type: 'json_schema' });
-    expect(overrides.responseFormat.json_schema.name).toBe('table_edit_ops_response');
-    // 目标表的字段名进入了强 schema 分支（0 号业务列 name）。
-    expect(JSON.stringify(overrides.responseFormat)).toContain('"table_edit_ops_v1"');
-  });
-
-  it('非 strict 模式不传 responseFormat', async () => {
     mockFetch.mockResolvedValue({
       ok: true,
       json: async () => ({ choices: [{ message: { content: 'fetch回复' } }] }),
@@ -718,35 +830,54 @@ describe('callCustomOpenAI_ACU — custom fetch 模式', () => {
     expect(overrides.responseFormat).toBeUndefined();
   });
 
-  it('strict JSON 但 options 缺表数据时回退 wide schema 而不抛错', async () => {
-    mockSettings.strictJsonTableFillEnabled = true;
-    mockSettings.strictJsonCharCardPrompt = [{ role: 'USER', content: '严格 $0' }];
+
+  it('useMainApi:false + forceDirectApi 仍直连独立 API（防回归）', async () => {
     mockFetch.mockResolvedValue({
       ok: true,
-      json: async () => ({ choices: [{ message: { content: '{"format":"table_edit_ops_v1","ops":[]}' } }] }),
+      json: async () => ({ choices: [{ message: { content: '直连回复' } }] }),
     });
-    await callCustomOpenAI_ACU({ tableDataText: '表格' }, null, null);
-    const overrides = mockBuildCustomBody.mock.calls[mockBuildCustomBody.mock.calls.length - 1][2];
-    expect(overrides.responseFormat).toMatchObject({ type: 'json_schema' });
+    const result = await callCustomOpenAI_ACU({}, null, { forceDirectApi: true, skipProfileSwitch: true });
+    expect(result).toBe('直连回复');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockGenerateRaw).not.toHaveBeenCalled();
   });
 
-  it('strict JSON 使用隔离 prompt 且不把旧协议词注入消息', async () => {
-    mockSettings.strictJsonTableFillEnabled = true;
-    mockSettings.charCardPrompt = [{ role: 'USER', content: '<tableEdit> legacy insertRow' }];
-    mockSettings.strictJsonCharCardPrompt = [{ role: 'USER', content: 'strict json only $0' }];
+  it('HTTP 200 + 非流式 {error:{message}} 抛出含上游原因的普通错误，不是可重试响应错误', async () => {
     mockFetch.mockResolvedValue({
       ok: true,
-      json: async () => ({ choices: [{ message: { content: '{"format":"table_edit_ops_v1","ops":[]}' } }] }),
+      json: async () => ({ error: { message: 'rate limited' } }),
     });
-    await callCustomOpenAI_ACU({ tableDataText: '表格' }, null, {
-      tableData: { sheet_0: { uid: 'sheet_0', name: '表', content: [['row_id', 'name']] } },
-      targetSheetKeys: ['sheet_0'],
+    const request = callCustomOpenAI_ACU({});
+    await expect(request).rejects.toThrow('rate limited');
+    await expect(request).rejects.not.toBeInstanceOf(RetryableAiResponseError_ACU);
+  });
+
+  it('HTTP 200 + 非流式 {error:"..."} 字符串同样抛出上游原因', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ error: 'rate limited' }),
     });
-    const firstBody = JSON.parse(mockFetch.mock.calls[0][1].body);
-    const content = firstBody.messages.map((m: any) => m.content).join('\n');
-    expect(content).toContain('strict json only 表格');
-    expect(content).not.toContain('<tableEdit>');
-    expect(content).not.toContain('insertRow');
+    await expect(callCustomOpenAI_ACU({})).rejects.toThrow('API请求失败: rate limited');
+  });
+
+  it('HTTP 200 + SSE 帧内 error 抛出含上游原因的普通错误，不被解析 catch 吞掉', async () => {
+    const encoder = new TextEncoder();
+    const chunks = [
+      encoder.encode('data: {"choices":[{"delta":{"content":"半截"}}]}\n\n'),
+      encoder.encode('data: {"error":{"message":"rate limited"}}\n\n'),
+    ];
+    let chunkIndex = 0;
+    const mockReader = {
+      read: vi.fn(async () => chunkIndex < chunks.length
+        ? { done: false, value: chunks[chunkIndex++] }
+        : { done: true, value: undefined }),
+      releaseLock: vi.fn(),
+    };
+    mockFetch.mockResolvedValue({ ok: true, body: { getReader: () => mockReader } });
+    const request = callCustomOpenAI_ACU({}, null, { streaming: true });
+    await expect(request).rejects.toThrow('rate limited');
+    await expect(request).rejects.not.toBeInstanceOf(RetryableAiResponseError_ACU);
+    expect(mockReader.releaseLock).toHaveBeenCalled();
   });
 
 });
@@ -975,5 +1106,61 @@ describe('callCustomOpenAI_ACU — 悬挂预设 fail-closed', () => {
     });
     mockGenerateRaw.mockResolvedValue('兼容回复');
     await expect(callCustomOpenAI_ACU({})).resolves.toBe('兼容回复');
+  });
+});
+
+describe('Wave 1-A callCustomOpenAI_ACU — tavern 超时分类与错误对象序列化', () => {
+  it('酒馆连接预设触发 TimeoutError 时不提前 logError 原始 AbortError 且保留 TimeoutError 分类', async () => {
+    const { logError_ACU } = await import('../../../src/shared/utils');
+    vi.mocked(logError_ACU).mockClear();
+    mockGetApiConfigByPreset.mockReturnValue({
+      apiMode: 'tavern',
+      apiConfig: { sendViaTavern: true, max_tokens: 4096, requestTimeoutSeconds: 1 },
+      tavernProfile: 'profile-timeout',
+      resolved: true,
+    });
+    mockGetConnectionManagerProfiles.mockReturnValue([
+      { id: 'profile-timeout', name: '预设超时', api: 'openai', preset: 'p1' },
+    ]);
+    mockTriggerSlash.mockResolvedValue('原始预设');
+    mockSendConnectionManagerRequest.mockRejectedValueOnce(
+      Object.assign(new Error('The operation was aborted.'), { name: 'TimeoutError' }),
+    );
+
+    let caught: any;
+    try {
+      await callCustomOpenAI_ACU({});
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught?.name).toBe('TimeoutError');
+    const loggedMsgs = vi.mocked(logError_ACU).mock.calls.map(c => String(c[0]));
+    expect(loggedMsgs.some(m => m.includes('调用酒馆连接预设时出错'))).toBe(false);
+  });
+
+  it('酒馆连接预设返回 rawResult.error 对象时不拼出 [object Object]', async () => {
+    mockGetApiConfigByPreset.mockReturnValue({
+      apiMode: 'tavern',
+      apiConfig: { sendViaTavern: true, max_tokens: 4096 },
+      tavernProfile: 'profile-err-obj',
+      resolved: true,
+    });
+    mockGetConnectionManagerProfiles.mockReturnValue([
+      { id: 'profile-err-obj', name: '预设错误对象', api: 'openai', preset: 'p1' },
+    ]);
+    mockTriggerSlash.mockResolvedValue('原始预设');
+    mockSendConnectionManagerRequest.mockResolvedValueOnce({
+      ok: false,
+      error: { type: 'rate_limit_error', code: '429', message: 'too many requests' },
+    });
+
+    let caught: any;
+    try {
+      await callCustomOpenAI_ACU({});
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught?.message).not.toContain('[object Object]');
+    expect(caught?.message).toContain('too many requests');
   });
 });

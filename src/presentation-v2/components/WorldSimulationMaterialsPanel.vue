@@ -16,8 +16,7 @@
     </div>
 
     <p v-if="clearPending" class="acu-v2-ws-materials__confirm">
-      Xóa sạch sẽ xóa tác vụ Mô phỏng thế giới hiện tại, sổ cái thế giới, bản ghi phiên của Agent chính và snapshot tài liệu trên các tầng (trạng thái sổ cái, ứng viên và trạng thái khôi phục khi chạy).
-      Các tầng nội dung tiểu thuyết và các đoạn 〈与此同时〉 đã ghi vào nội dung không bị ảnh hưởng; sau khi xóa, lần hoàn tất nội dung hoặc gửi chỉ dẫn tiếp theo sẽ mô phỏng lại từ sổ cái trống.
+      Xóa trống chỉ xóa tác vụ mô phỏng, sổ cái thế giới và bản ghi, không ảnh hưởng nội dung truyện và các đoạn〈与此同时〉đã ghi vào nội dung; sau đó sẽ mô phỏng lại từ sổ cái trống.
       <span class="acu-v2-ws-materials__confirm-actions">
         <AcuButton variant="danger" :loading="busy" @click="confirmClear">Xác nhận xóa sạch</AcuButton>
         <AcuButton @click="clearPending = false">Hủy</AcuButton>
@@ -61,8 +60,7 @@
       <details class="acu-v2-ws-materials__block">
         <summary>Bản ghi theo cột · {{ fieldRecordTotal }} mục</summary>
         <p class="acu-v2-ws-materials__meta">
-          Bản ghi theo cột đến từ việc Agent phụ ghi từng cột: mục «Một phần» chưa ghi đủ cột bắt buộc, không gộp vào sổ cái đầy đủ ở trên; mục «Mục sổ cái cũ» đến từ sổ cái nguyên mục cũ, nguồn không thể tách theo cột.
-          Ở đây chỉ liệt kê tên cột và định danh sửa đổi; giá trị trường xem trong mục đầy đủ của từng mô-đun phía trên.
+          Hiển thị chi tiết Agent phụ ghi theo từng cột. Các mục “một phần” chưa điền đủ tạm chưa gộp vào sổ cái đầy đủ, nội dung cụ thể xem ở các mục đầy đủ phía trên.
         </p>
         <p v-if="!fieldRecordGroups.length" class="acu-v2-ws-materials__empty">Chưa có bản ghi ghi theo cột.</p>
         <details v-for="group in fieldRecordGroups" :key="group.module" class="acu-v2-ws-materials__block">
@@ -118,7 +116,7 @@
 
     <!-- 场外信号预览：将写入正文的〈与此同时〉段与可感知信号 -->
     <template v-else-if="activeTab === 'projection'">
-      <p class="acu-v2-ws-materials__meta">Đoạn 〈与此同时〉 được dựng theo sổ cái hiện tại, khi nộp sẽ được ghi vào nội dung của tầng assistant đã đóng băng; chỉ trình bày các tín hiệu ngoài cảnh mà nhân vật có thể nhận biết qua kênh hợp lý.</p>
+      <p class="acu-v2-ws-materials__meta">Bản xem trước〈与此同时〉chuẩn bị ghi vào tầng AI, chỉ hiển thị tín hiệu ngoài cảnh mà nhân vật có thể nhận ra hợp lý.</p>
       <details class="acu-v2-ws-materials__block" open>
         <summary>Tín hiệu ngoài cảnh · {{ ledger?.guidance.signals.length ?? 0 }} mục</summary>
         <p v-if="!ledger?.guidance.signals.length" class="acu-v2-ws-materials__empty">Hiện không có tín hiệu ngoài cảnh.</p>
@@ -139,7 +137,7 @@
     </template>
 
     <template v-else-if="activeTab === 'missed'">
-      <p class="acu-v2-ws-materials__meta">Do AI bảo trì xác định khi chỉnh lý kỷ yếu hậu trường: các sự kiện hậu trường quan trọng mà nhân vật chính bỏ lỡ vì vắng mặt, không hay biết hoặc đã lỡ thời cơ.</p>
+      <p class="acu-v2-ws-materials__meta">Ghi các sự kiện hậu trường quan trọng mà nhân vật chính bỏ lỡ do vắng mặt, không biết hoặc đã lỡ thời điểm.</p>
       <p v-if="!missedItems.length" class="acu-v2-ws-materials__empty">Hiện không có sự kiện hậu trường quan trọng nào nhân vật chính bỏ lỡ.</p>
       <div v-else class="acu-v2-ws-materials__cards">
         <article v-for="item in missedItems" :key="item.id" class="acu-v2-ws-materials__card">
@@ -176,12 +174,12 @@
 
     <template v-else-if="activeTab === 'userRequirements'">
       <p class="acu-v2-ws-materials__meta">
-        Yêu cầu người dùng được duy trì thủ công trong kho tài liệu. Khi tạo tác vụ, yêu cầu ban đầu được ghi thành mục đầu tiên; mỗi thẻ là một yêu cầu, khi lưu tự chuyển thành mảng chuỗi.
+        Quản lý thủ công yêu cầu người dùng ở đây, mỗi thẻ là một yêu cầu, sửa xong lưu là được.
       </p>
       <p v-if="userRequirements.snapshot" class="acu-v2-ws-materials__meta">
         Mục {{ userRequirements.snapshot.requirements.length }}
       </p>
-      <p v-if="userRequirements.diagnostics.length" class="acu-v2-ws-materials__error">{{ userRequirements.diagnostics.join('；') }}</p>
+      <p v-if="userRequirements.diagnostics.length" class="acu-v2-ws-materials__error">{{ userRequirements.diagnostics.join('; ') }}</p>
       <p v-if="!userRequirements.diagnostics.length && !userRequirements.snapshot?.requirements.length" class="acu-v2-ws-materials__empty">
         Chưa có mục yêu cầu người dùng. Có thể bấm thêm thẻ để thêm thủ công.
       </p>

@@ -1,3 +1,6 @@
+import { runTakeoverRequest_ACU } from '../../shared/takeover-control';
+import { abortWithReason_ACU, getAbortReason_ACU, runWithAbortSignal_ACU, throwIfAborted_ACU } from '../../shared/abort-signal';
+
 /** Rerank 请求超时上界；超时抛错由调用方回退到 embedding 排序。 */
 const VECTOR_RERANK_TIMEOUT_MS_ACU = 30_000;
 
@@ -116,44 +119,44 @@ async function requestRerankBatch_ACU(request: RerankBatchRequest_ACU): Promise<
     if (request.instruction) payload.instruction = request.instruction;
 
     // 超时可中断：rerank 在发送前同步链路上，挂起的上游不允许无限阻塞生成。
-    request.signal?.throwIfAborted();
+    throwIfAborted_ACU(request.signal);
     const controller = new AbortController();
-    const abort = () => controller.abort(request.signal?.reason);
+    const abort = () => abortWithReason_ACU(controller, getAbortReason_ACU(request.signal));
     request.signal?.addEventListener('abort', abort, { once: true });
     const timer = setTimeout(() => controller.abort(), VECTOR_RERANK_TIMEOUT_MS_ACU);
-    let response: Response;
     try {
-        response = await fetch(request.endpoint, {
-            method: 'POST',
-            headers: buildRerankHeaders_ACU(request.apiKey),
-            body: JSON.stringify(payload),
-            signal: controller.signal,
-        });
-    } catch (error: any) {
-        request.signal?.throwIfAborted();
-        throw new Error(error?.name === 'AbortError'
-            ? `Yêu cầu Rerank hết thời gian (${VECTOR_RERANK_TIMEOUT_MS_ACU}ms, ${request.batchLabel}), đã ngắt.`
-            : `Yêu cầu Rerank lỗi mạng (${request.batchLabel}): ${error?.message || String(error || 'Lỗi không xác định')}`);
+        let response: Response;
+        let rawBody: string;
+        try {
+            response = await fetch(request.endpoint, {
+                method: 'POST',
+                headers: buildRerankHeaders_ACU(request.apiKey),
+                body: JSON.stringify(payload),
+                signal: controller.signal,
+            });
+            throwIfAborted_ACU(controller.signal);
+            rawBody = await runWithAbortSignal_ACU(controller.signal, () => response.text());
+            throwIfAborted_ACU(controller.signal);
+        } catch (error: any) {
+            throwIfAborted_ACU(request.signal);
+            throw new Error(controller.signal.aborted || error?.name === 'AbortError'
+                ? `Yêu cầu Rerank hết thời gian (${VECTOR_RERANK_TIMEOUT_MS_ACU}ms, ${request.batchLabel}), đã ngắt.`
+                : `Yêu cầu Rerank lỗi mạng (${request.batchLabel}): ${error?.message || String(error || 'Lỗi không xác định')}`);
+        }
+        if (!response.ok) {
+            throw new Error(`Yêu cầu Rerank thất bại (${request.batchLabel}): ${response.status} ${rawBody || response.statusText}`);
+        }
+        let responsePayload: any;
+        try {
+            responsePayload = JSON.parse(rawBody);
+        } catch (_error) {
+            throw new Error(`Phản hồi Rerank không phải JSON hợp lệ (${request.batchLabel}, 200 ký tự đầu: ${rawBody.slice(0, 200)}).`);
+        }
+        return extractRerankResults_ACU(responsePayload);
     } finally {
         request.signal?.removeEventListener('abort', abort);
         clearTimeout(timer);
     }
-    request.signal?.throwIfAborted();
-
-    if (!response.ok) {
-        const detail = await response.text().catch(() => response.statusText);
-        throw new Error(`Yêu cầu Rerank thất bại (${request.batchLabel}): ${response.status} ${detail}`);
-    }
-
-    const rawBody = await response.text().catch((): string => '');
-    request.signal?.throwIfAborted();
-    let responsePayload: any;
-    try {
-        responsePayload = JSON.parse(rawBody);
-    } catch (_error) {
-        throw new Error(`Phản hồi Rerank không phải JSON hợp lệ (${request.batchLabel}, 200 ký tự đầu: ${rawBody.slice(0, 200)}).`);
-    }
-    return extractRerankResults_ACU(responsePayload);
 }
 
 /**
@@ -161,8 +164,8 @@ async function requestRerankBatch_ACU(request: RerankBatchRequest_ACU): Promise<
  * documents 超过 batchSize 时自动分批并行请求并把批内 index 还原为全局 index；
  * 任一批失败整体抛错，由调用方回退到 embedding 排序（不接受"半批有分、半批无分"的混合排序）。
  */
-export async function createRerankScores_ACU(request: VectorRerankRequest_ACU): Promise<VectorRerankResult_ACU[]> {
-    request.signal?.throwIfAborted();
+async function createRerankScoresImpl_ACU(request: VectorRerankRequest_ACU): Promise<VectorRerankResult_ACU[]> {
+    throwIfAborted_ACU(request.signal);
     const endpoint = normalizeEndpoint_ACU(request.endpoint);
     const model = String(request.model || '').trim();
     const query = String(request.query || '').trim();
@@ -188,7 +191,7 @@ export async function createRerankScores_ACU(request: VectorRerankRequest_ACU): 
     const merged: VectorRerankResult_ACU[] = [];
 
     for (let round = 0; round < batches.length; round += VECTOR_RERANK_BATCH_CONCURRENCY_ACU) {
-        request.signal?.throwIfAborted();
+        throwIfAborted_ACU(request.signal);
         const wave = batches.slice(round, round + VECTOR_RERANK_BATCH_CONCURRENCY_ACU);
         const waveResults = await Promise.all(wave.map((batch, waveIndex) => requestRerankBatch_ACU({
             endpoint,
@@ -200,7 +203,7 @@ export async function createRerankScores_ACU(request: VectorRerankRequest_ACU): 
             batchLabel: `Lô ${round + waveIndex + 1}/${batches.length}, ${batch.documents.length} mục`,
             signal: request.signal,
         })));
-        request.signal?.throwIfAborted();
+        throwIfAborted_ACU(request.signal);
         waveResults.forEach((results, waveIndex) => {
             const offset = wave[waveIndex].offset;
             const batchLength = wave[waveIndex].documents.length;
@@ -211,4 +214,8 @@ export async function createRerankScores_ACU(request: VectorRerankRequest_ACU): 
         });
     }
     return merged;
+}
+
+export function createRerankScores_ACU(request: VectorRerankRequest_ACU): Promise<VectorRerankResult_ACU[]> {
+    return runTakeoverRequest_ACU(signal => createRerankScoresImpl_ACU({ ...request, signal }), request.signal);
 }

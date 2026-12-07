@@ -1,4 +1,6 @@
 import { getChatArray_ACU, saveChatToHostStrict_ACU } from '../../data/gateways/chat-gateway';
+import { applyNativeSwipeStatePatches_ACU, planNativeSwipeStateReconcileForWrite_ACU } from './native-swipe-archive';
+import type { TableFillChatView_ACU } from './table-fill-request-guard';
 import { readIsolatedDataContainer_ACU, writeMessageIdentity_ACU } from '../../data/repositories/chat-message-data-repo';
 import type { Sheet_ACU, TableDataObject_ACU } from '../../shared/models/table-data';
 import { logDebug_ACU, logWarn_ACU } from '../../shared/utils';
@@ -11,6 +13,7 @@ import { loadTableStatesAtBoundariesFromFramesV2Detailed_ACU, type TableReplayRe
 import { isV2TagData_ACU } from './storage-strategy-resolver';
 import type { TableStorageFrameV2_ACU } from './storage-frame-v2-types';
 import { getTableDataFingerprint_ACU } from './table-data-upgrade-audit';
+import { appendFrameSheetTimelineEvents_ACU, getFrameSheetCheckpointRecords_ACU } from './storage-frame-v2-sheet-events';
 import { getRuntimeLifecycleEpoch_ACU, hydrateStorageProviderFromSnapshot_ACU } from './table-storage-strategy';
 import { runTableWriteTransaction_ACU } from './table-write-transaction';
 
@@ -293,6 +296,13 @@ function assertCandidateWriteSurface_ACU(
       const candidateFrameRest: Record<string, unknown> = { ...(candidateFrame as any) };
       delete liveFrameRest.perSheetCheckpoints;
       delete candidateFrameRest.perSheetCheckpoints;
+      delete liveFrameRest.sheetTimelineEvents;
+      delete candidateFrameRest.sheetTimelineEvents;
+      const nonTargetEvents = (frame: TableStorageFrameV2_ACU) => (frame.sheetTimelineEvents || [])
+        .filter(event => !targetSet.has(event.checkpoint.sheetKey));
+      if (getTableDataFingerprint_ACU(nonTargetEvents(liveFrame)) !== getTableDataFingerprint_ACU(nonTargetEvents(candidateFrame))) {
+        return '非目标 sheetTimelineEvents 被改写';
+      }
       delete liveFrameRest.checkpoint;
       delete candidateFrameRest.checkpoint;
       delete liveFrameRest.logEntries;
@@ -421,18 +431,21 @@ export interface BoundarySegment_ACU {
   readonly saveTargetIndex: number;
   readonly mergeBaseMaxMessageIndex: number;
   /** P3: when this segment starts at a schema timeline boundary, record the boundary kind. */
-  readonly boundaryKind?: 'sheet_introduction' | 'sheet_rebase' | 'sheet_reveal' | 'sheet_hide';
+  readonly boundaryKind?: TableFillSchemaBoundaryKind_ACU;
 }
 
 /**
- * P3: schema timeline boundary kind collected from V2 per-sheet checkpoints.
+ * P3: schema timeline boundary kind collected from V2 per-sheet checkpoints
+ * and logEntries schema-mutating operations (sheet_schema_migrate / sheet_replace).
  * These are the structural switch points that a catch-up run must isolate.
  */
 export type TableFillSchemaBoundaryKind_ACU =
   | 'sheet_introduction'
   | 'sheet_rebase'
   | 'sheet_reveal'
-  | 'sheet_hide';
+  | 'sheet_hide'
+  | 'sheet_schema_migrate'
+  | 'sheet_replace';
 
 export interface TableFillSchemaBoundary_ACU {
   readonly index: number;
@@ -460,19 +473,33 @@ export function collectV2SchemaBoundaryIndices_ACU(
     const tagData = container?.[isolationKey];
     if (!isV2TagData_ACU(tagData)) continue;
     const frame = (tagData as any).storageFrame as TableStorageFrameV2_ACU | undefined;
-    const checkpoints = frame?.perSheetCheckpoints;
-    if (!checkpoints || typeof checkpoints !== 'object' || Array.isArray(checkpoints)) continue;
-    for (const checkpoint of Object.values(checkpoints) as Array<{
-      timeline?: { kind?: string; activateAtMessageIndex?: unknown };
-    }>) {
+    if (!frame) continue;
+    for (const { checkpoint } of getFrameSheetCheckpointRecords_ACU(frame)) {
       const timeline = checkpoint?.timeline;
       if (!timeline) continue;
       const kind = timeline.kind;
       if (typeof kind !== 'string' || !knownKinds.has(kind as TableFillSchemaBoundaryKind_ACU)) continue;
-      const index = timeline.activateAtMessageIndex;
-      if (!Number.isInteger(index) || (index as number) < 0) continue;
-      if (!seen.has(index as number)) {
-        seen.set(index as number, kind as TableFillSchemaBoundaryKind_ACU);
+      if (!seen.has(i)) {
+        seen.set(i, kind as TableFillSchemaBoundaryKind_ACU);
+      }
+    }
+    if (!seen.has(i) && Array.isArray(frame.logEntries)) {
+      let detectedLogBoundary: TableFillSchemaBoundaryKind_ACU | null = null;
+      for (const entry of frame.logEntries) {
+        const operations = Array.isArray(entry?.operations) ? entry.operations : [];
+        for (const op of operations) {
+          if (op?.kind === 'sheet_schema_migrate') {
+            detectedLogBoundary = 'sheet_schema_migrate';
+            break;
+          }
+          if (op?.kind === 'sheet_replace' && !detectedLogBoundary) {
+            detectedLogBoundary = 'sheet_replace';
+          }
+        }
+        if (detectedLogBoundary === 'sheet_schema_migrate') break;
+      }
+      if (detectedLogBoundary) {
+        seen.set(i, detectedLogBoundary);
       }
     }
   }
@@ -649,6 +676,7 @@ export async function commitStagedSheetsAtFullBoundaryAtomic_ACU(
     stagedSnapshot: Record<string, any>;
     targetSheetKeys: readonly string[];
     signal?: AbortSignal;
+    chatView?: TableFillChatView_ACU;
   },
 ): Promise<TableFillBoundaryCommitResult_ACU> {
   const isolationKey = options.isolationKey ?? getCurrentIsolationKey_ACU();
@@ -668,7 +696,8 @@ export async function commitStagedSheetsAtFullBoundaryAtomic_ACU(
       return failBoundary_ACU('staging_scope_changed', 'Kiểm tra lại boundary commit thất bại: chatKey hoặc isolationKey đã chuyển.');
     }
 
-    const chat = getChatArray_ACU();
+    options.chatView?.assertCurrent();
+    const chat = options.chatView?.chat ?? getChatArray_ACU();
     const fullIndices: number[] = [];
     for (let index = 0; index < chat.length; index += 1) {
       const message = chat[index];
@@ -751,7 +780,6 @@ export async function commitStagedSheetsAtFullBoundaryAtomic_ACU(
     const frame = originalTagData.storageFrame as TableStorageFrameV2_ACU;
     const maxSeq = Math.max(0, ...(frame.logEntries || []).map(entry => Number((entry as any).seq) || 0));
     const now = Date.now();
-    const perSheetCheckpoints = { ...(frame.perSheetCheckpoints || {}) };
     for (const sheetKey of targetSheetKeys) {
       const sheetCheckpointResult = buildCanonicalSheetCheckpoint_ACU({
         createdAt: now,
@@ -764,16 +792,15 @@ export async function commitStagedSheetsAtFullBoundaryAtomic_ACU(
       if (!sheetCheckpointResult.checkpoint) {
         return failBoundary_ACU('staging_target_snapshot_missing', `boundary commit không thể dựng rebase của selected sheet: ${sheetKey}: ${sheetCheckpointResult.error}`);
       }
-      perSheetCheckpoints[sheetKey] = {
+      appendFrameSheetTimelineEvents_ACU(frame, [{
         ...sheetCheckpointResult.checkpoint,
         timeline: {
           kind: 'sheet_rebase',
           activateAtMessageIndex: options.originalFullIndex,
           afterSeq: maxSeq,
         },
-      };
+      }]);
     }
-    frame.perSheetCheckpoints = perSheetCheckpoints;
 
     const liveChatClone = JSON.parse(JSON.stringify(chat)) as any[];
     const candidateChat = JSON.parse(JSON.stringify(chat)) as any[];
@@ -854,20 +881,32 @@ export async function commitStagedSheetsAtFullBoundaryAtomic_ACU(
     }
 
     if (options.signal?.aborted) throw new DOMException('Tác vụ điền bảng đã bị hủy.', 'AbortError');
+    options.chatView?.assertCurrent();
     const before = JSON.parse(JSON.stringify(chat));
+    const swipePatches = !options.chatView
+      ? planNativeSwipeStateReconcileForWrite_ACU({
+        beforeChat: before,
+        afterChat: candidateChat,
+        isolationKey,
+        policy: 'invalidate_only',
+        targetIndex: options.originalFullIndex,
+      })
+      : [];
     try {
       chat.length = 0;
       chat.push(...candidateChat);
+      if (swipePatches.length > 0) applyNativeSwipeStatePatches_ACU(chat, swipePatches);
       writeMessageIdentity_ACU(candidateOriginalMessage, {
         enabled: settings_ACU.dataIsolationEnabled,
         code: settings_ACU.dataIsolationCode,
       });
-      await saveChatToHostStrict_ACU();
+      if (!options.chatView) await saveChatToHostStrict_ACU();
     } catch (error: any) {
       chat.length = 0;
       chat.push(...before);
       return failBoundary_ACU('boundary_strict_save_failed', `Lưu nghiêm ngặt boundary commit thất bại: ${error?.message || String(error)}`);
     }
+    options.chatView?.onFramesPersisted?.(options.originalFullIndex, [options.originalFullIndex]);
     logDebug_ACU(`[TableFillBoundaryStaging] 已原子汇合：runId=${runId}, originalFull=${options.originalFullIndex}, sheets=${targetSheetKeys.join('、')}。`);
     return {
       ok: true,
@@ -911,7 +950,7 @@ export async function publishVerifiedBoundaryHead_ACU(input: {
       if (!hydrated.ok) {
         return {
           ok: false,
-          error: `Phát hành boundary runtime thất bại: ${hydrated.error || hydrated.failureCode || 'hydrate không thành công'}. Cuộc trò chuyện đã lưu vẫn là nguồn có thẩm quyền, hãy hydrate lại.`,
+          error: `boundary runtime 发布失败：${hydrated.error || hydrated.failureCode || '重新加载未成功'}. Chat đã lưu vẫn là nguồn chuẩn, hãy tải lại chat hiện tại.`,
           diagnosticCode: 'runtime_publish_failed',
         };
       }
@@ -921,7 +960,7 @@ export async function publishVerifiedBoundaryHead_ACU(input: {
   } catch (error: any) {
     return {
       ok: false,
-      error: `Phát hành boundary runtime gặp lỗi: ${error?.message || String(error)}. Cuộc trò chuyện đã lưu vẫn là nguồn có thẩm quyền, hãy hydrate lại.`,
+      error: `boundary runtime 发布异常：${error?.message || String(error)}. Chat đã lưu vẫn là nguồn chuẩn, hãy tải lại chat hiện tại.`,
       diagnosticCode: 'runtime_publish_failed',
     };
   }

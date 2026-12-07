@@ -133,6 +133,10 @@ async function mountDashboardPage(
   } = {},
 ) {
   vi.resetModules();
+  const takeover = await import("../../../src/shared/takeover-control");
+  takeover.setTakeoverRuntimeEnabled_ACU(true);
+  const setTakeover = vi.fn((enabled: boolean) => takeover.setTakeoverRuntimeEnabled_ACU(enabled));
+  vi.doMock("../../../src/service/settings/takeover-control-service", () => ({ setTakeoverEnabled_ACU: setTakeover }));
   document.body.innerHTML = "";
   document.head.innerHTML = "";
   m.parseTableTemplateJson_ACU.mockReset();
@@ -198,8 +202,8 @@ async function mountDashboardPage(
   }));
   vi.doMock("../../../src/service/template/template-preset-service", () => ({
     getActiveTemplatePresetMeta_ACU: () => ({
-      displayName: "默认预设",
-      scopeLabel: "全局",
+      displayName: "Preset mặc định",
+      scopeLabel: "Toàn cục",
     }),
   }));
   vi.doMock("../../../src/service/table/table-history", () => ({
@@ -229,13 +233,13 @@ async function mountDashboardPage(
     validateSummaryVectorIndexConfig_ACU: (config: any) => {
       const errors: string[] = [];
       if (!String(config?.embeddingEndpoint || "").trim())
-        errors.push("缺少 embeddingEndpoint");
+        errors.push("Thiếu embeddingEndpoint");
       if (!String(config?.embeddingModel || "").trim())
-        errors.push("缺少 embeddingModel");
+        errors.push("Thiếu embeddingModel");
       const hasRerankEndpoint = !!String(config?.rerankEndpoint || "").trim();
       const hasRerankModel = !!String(config?.rerankModel || "").trim();
       if (hasRerankEndpoint !== hasRerankModel)
-        errors.push("rerankEndpoint 和 rerankModel 必须同时填写或同时留空");
+        errors.push("rerankEndpoint và rerankModel phải cùng điền hoặc cùng để trống");
       return { valid: errors.length === 0, errors };
     },
   }));
@@ -245,7 +249,6 @@ async function mountDashboardPage(
     return {
       ...actual,
       isVectorPipelineEnabledForCurrentChat_ACU: () => options.vectorPipelineEnabled === true,
-      isVectorModeExplicitlySelected_ACU: () => options.vectorPipelineEnabled === true,
     };
   });
   vi.doMock("../../../src/service/ai/ai-service", () => ({
@@ -282,7 +285,7 @@ async function mountDashboardPage(
   expect(document.querySelector('.acu-v2-dashboard-page')).not.toBeNull();
   const { useDashboardPage } = await import("../../../src/presentation-v2/composables/useDashboardPage");
   const dashboard = useDashboardPage();
-  return { mount, settings, saveSettings, enableFlightMode, disableFlightMode, dashboard };
+  return { mount, settings, saveSettings, enableFlightMode, disableFlightMode, dashboard, setTakeover };
 }
 
 beforeEach(() => {
@@ -352,7 +355,7 @@ describe("DashboardPage", () => {
     // 配置状态面板已移除，新的运行概览面板保留概览提醒
     expect(text).not.toContain("配置状态");
     expect(text).not.toContain("当前使用 table-fast");
-    expect(text).not.toContain("默认预设（全局）");
+    expect(text).not.toContain("Preset mặc định (toàn cục)");
     expect(text).not.toContain("Chế độ lưu trữGốcSQL");
     expect(
       page!.querySelector(".acu-v2-dashboard-page__setup-item"),
@@ -392,6 +395,8 @@ describe("DashboardPage", () => {
     expect(text).toContain("Thú cưng màn hình");
     expect(text).toContain("Bật xuất streaming");
     expect(text).toContain("Chế độ chiếm 0TK");
+    expect(text).not.toContain("零层卡模式");
+    expect(page!.querySelector('#acu-zero-layer-send-hint')).toBeNull();
 
     const visibleToggleKeys = Array.from(
       document.querySelectorAll<HTMLButtonElement>(
@@ -399,6 +404,7 @@ describe("DashboardPage", () => {
       ),
     ).map((button) => button.dataset.acuToggleKey);
     expect(visibleToggleKeys).toEqual([
+      "takeoverEnabled",
       "autoUpdateEnabled",
       "silentModeEnabled",
       "desktopPetEnabled",
@@ -412,7 +418,7 @@ describe("DashboardPage", () => {
     expect(
       document.querySelector('button[data-acu-toggle-key="plotEnabled"]'),
     ).toBeNull();
-    expect(text).not.toContain("启用条件模板功能");
+    expect(text).not.toContain("mẫu có điều kiện");
     expect(text).not.toContain("交火模式默认关闭");
     expect(text).not.toContain("Bật tùy chọn nhà phát triển");
     expect(text).not.toContain("启用SQL存储");
@@ -426,7 +432,7 @@ describe("DashboardPage", () => {
     // 旧设计已删除：subtitle / 刷新按钮 / API 三件套面板 / 规范填表 toggle
     expect(text).not.toContain("数据库运行态");
     expect(text).not.toContain("当前 API");
-    expect(text).not.toContain("规范填表");
+    expect(text).not.toContain("điền bảng chuẩn hóa");
     expect(
       document.querySelector(
         'button[data-acu-toggle-key="standardizedTableFillEnabled"]',
@@ -468,7 +474,7 @@ describe("DashboardPage", () => {
       expect(item.querySelector(".acu-badge--neutral")).not.toBeNull();
       expect(item.querySelector("button")).toBeNull();
     }
-    expect(tableHealth!.textContent || "").toContain("không thể đọc bảng cơ sở dữ liệu tương ứng");
+    expect(tableHealth!.textContent || "").toContain("Bạn chưa mở cửa sổ trò chuyện nào nên không đọc được bảng.");
     expect(sqlHealth!.textContent || "").toContain(
       "tạm thời không thể kiểm tra mẫu bảng của cuộc trò chuyện hiện tại có phù hợp hay không",
     );
@@ -513,9 +519,9 @@ describe("DashboardPage", () => {
 
     expect(sqlHealth).toBeDefined();
     expect(sqlHealth!.textContent || "").toContain("Mẫu chưa phù hợp");
-    expect(sqlHealth!.textContent || "").toContain("Chế độ lưu trữ hiện tại là SQLite");
+    expect(sqlHealth!.textContent || "").toContain("Hiện là chế độ SQLite");
     expect(sqlHealth!.textContent || "").toContain("事件记录");
-    expect(sqlHealth!.textContent || "").toContain("bổ sung thông tin cấu trúc bảng SQL");
+    expect(sqlHealth!.textContent || "").toContain("cú pháp SQL chưa đầy đủ");
     expect(sqlHealth!.textContent || "").toContain("Xem mẫu bảng");
 
     const action = Array.from(
@@ -567,8 +573,8 @@ describe("DashboardPage", () => {
 
     expect(sqlHealth).toBeDefined();
     expect(sqlHealth!.textContent || "").toContain("Gợi ý cho nhà phát triển");
-    expect(sqlHealth!.textContent || "").toContain("kiểm tra của nhà phát triển phát hiện");
-    expect(sqlHealth!.textContent || "").toContain("chọn \"SQLite\"");
+    expect(sqlHealth!.textContent || "").toContain("chứa cú pháp SQL");
+    expect(sqlHealth!.textContent || "").toContain("Muốn đổi sang chế độ SQLite thì có thể chuyển");
     expect(
       sqlHealth!.classList.contains("acu-v2-dashboard-page__health-item--info"),
     ).toBe(true);
@@ -646,7 +652,7 @@ describe("DashboardPage", () => {
     const page = document.querySelector(
       ".acu-v2-dashboard-page",
     ) as HTMLElement;
-    expect(page.textContent || "").toContain("Nhật ký gần đây chỉ ra vấn đề về cấu hình hoặc kết nối API");
+    expect(page.textContent || "").toContain("Máy chủ của nhà cung cấp bị lỗi hoặc quá tải (5xx), không phải vấn đề cấu hình cục bộ.");
     expect(page.textContent || "").toContain("Xem nhật ký chạy");
 
     const logAction = Array.from(
@@ -700,8 +706,8 @@ describe("DashboardPage", () => {
       document.querySelector(".acu-v2-dashboard-page")?.textContent || "";
     expect(text).toContain("Vector giao hỏa");
     expect(text).toContain("Cấu hình chưa đầy đủ");
-    expect(text).toContain("Thiếu \"URL vector hóa\"");
-    expect(text).toContain("Thiếu \"Tên mô hình vector hóa\"");
+    expect(text).toContain("Thiếu “Embedding → URL”");
+    expect(text).toContain("Thiếu “Embedding → Tên mô hình”");
     expect(text).not.toContain("embeddingEndpoint");
     expect(text).not.toContain("embeddingModel");
     expect(text).not.toContain(`服务${"地址"}`);
@@ -714,8 +720,24 @@ describe("DashboardPage", () => {
   it("仪表盘不再提供飞行模式开关", async () => {
     const { mount } = await mountDashboardPage();
     expect(document.querySelector('button[data-acu-toggle-key="flightMode"]')).toBeNull();
-    expect(document.querySelector(".acu-v2-dashboard-page")?.textContent || "").not.toContain("飞行模式");
+    expect(document.querySelector(".acu-v2-dashboard-page")?.textContent || "").not.toContain("Chế độ máy bay");
 
+    mount.__resetAcuV2MountForTests();
+  });
+
+  it("接管总开关可关闭再开启且不修改原有功能配置", async () => {
+    const { mount, settings, setTakeover } = await mountDashboardPage();
+    const original = JSON.stringify(settings);
+    const toggle = document.querySelector('button[data-acu-toggle-key="takeoverEnabled"]') as HTMLButtonElement;
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    toggle.click(); await new Promise(r => setTimeout(r, 0));
+    expect(setTakeover).toHaveBeenLastCalledWith(false);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(JSON.stringify(settings)).toBe(original);
+    toggle.click(); await new Promise(r => setTimeout(r, 0));
+    expect(setTakeover).toHaveBeenLastCalledWith(true);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(JSON.stringify(settings)).toBe(original);
     mount.__resetAcuV2MountForTests();
   });
 
@@ -738,7 +760,7 @@ describe("DashboardPage", () => {
   });
 
   it("切换到高级设置后显示高级开关、存储模式选择与开发者总开关", async () => {
-    const { mount } = await mountDashboardPage();
+    const { mount, settings, saveSettings } = await mountDashboardPage();
 
     // 找到 segmented control 的"Cài đặt nâng cao"按钮
     const segmentedButtons = Array.from(
@@ -764,9 +786,9 @@ describe("DashboardPage", () => {
     expect(text).toContain("Tương thích tốt nhất");
     expect(text).toContain("Bật tùy chọn nhà phát triển");
     expect(text).not.toContain("启用SQL存储");
-    expect(text).not.toContain("启用条件模板功能");
+    expect(text).not.toContain("mẫu có điều kiện");
     expect(text).not.toContain("Chế độ chiếm 0TK");
-    expect(text).toContain("Chọn cách lưu dữ liệu bảng");
+    expect(text).toContain("Chọn chế độ lưu trữ dữ liệu bảng. Sau khi chuyển, prompt điền bảng sẽ khôi phục về mặc định; nếu điền bảng bất thường có thể chuyển lại chế độ cũ để kiểm tra.");
 
     const visibleToggleKeys = Array.from(
       document.querySelectorAll<HTMLButtonElement>(
@@ -925,6 +947,11 @@ describe("DashboardPage", () => {
     expect(document.querySelector('.acu-notice-bubble')?.getAttribute('role')).toBe('alert');
     expect(document.querySelector('.acu-notice-bubble__detail')).toBeNull();
     expect(document.querySelector('.acu-notice-bubble__body')?.classList.contains('is-expandable')).toBe(false);
+    const errorHint = document.querySelector<HTMLDetailsElement>('.acu-notice-bubble__hint');
+    expect(errorHint?.dataset.hintId).toBe('network-reset');
+    expect(errorHint?.open).toBe(false);
+    expect(errorHint?.querySelector('.acu-notice-bubble__hint-code')?.textContent).toBe('NETWORK_RESET');
+    expect(errorHint?.querySelectorAll('.acu-notice-bubble__hint-steps li').length).toBeGreaterThan(0);
     toggle().click();
     await tick();
     expect(body()).toBe(errorText);
@@ -942,12 +969,40 @@ describe("DashboardPage", () => {
     document.querySelector<HTMLButtonElement>('[data-acu-toggle-key="desktopPetEnabled"]')!.click();
     await tick();
 
-    const task = hub.beginNoticeTask_ACU('剧情推进', { detail: '分析记忆目录', busy: true });
+    hub.notify_ACU('error', '续写状态保存失败', { code: 'CONTINUATION_PERSIST_FAILED' });
+    document.querySelector<HTMLButtonElement>('.acu-notice-bubble__close')!.click();
+    await tick();
+    expect(body()).toBe('续写状态保存失败');
+    // 命中同模块处理建议时，去重冗余的 CONTINUATION 规则码，仅展示业务错误码。
+    expect(document.querySelector('.acu-notice-bubble__hint-code')?.textContent).toBe('CONTINUATION_PERSIST_FAILED');
+    expect(document.querySelector('.acu-notice-bubble__code')).toBeNull();
+
+    hub.notify_ACU('error', '未知故障', { code: 'CONTINUATION_TASK_NOT_FOUND' });
+    document.querySelector<HTMLButtonElement>('.acu-notice-bubble__close')!.click();
+    await tick();
+    expect(body()).toBe('未知故障');
+    // 业务错误码通过模块前缀兜底命中 continuation 处理建议，并去重冗余规则码。
+    const contFallbackHint = document.querySelector<HTMLDetailsElement>('.acu-notice-bubble__hint');
+    expect(contFallbackHint?.dataset.hintId).toBe('continuation');
+    expect(contFallbackHint?.querySelector('.acu-notice-bubble__hint-code')?.textContent).toBe('CONTINUATION_TASK_NOT_FOUND');
+    expect(document.querySelector('.acu-notice-bubble__code')).toBeNull();
+
+    hub.notify_ACU('error', '未知故障');
+    document.querySelector<HTMLButtonElement>('.acu-notice-bubble__close')!.click();
+    await tick();
+    expect(body()).toBe('未知故障');
+    // 无业务错误码的普通未知报错命中 generic 轻量运行日志引导卡片。
+    const genericHint = document.querySelector<HTMLDetailsElement>('.acu-notice-bubble__hint');
+    expect(genericHint?.dataset.hintId).toBe('generic');
+    expect(genericHint?.textContent).toContain('Nhật ký chạy');
+    expect(document.querySelector('.acu-notice-bubble__code')).toBeNull();
+
+    const task = hub.beginNoticeTask_ACU('Đẩy cốt truyện', { detail: '分析记忆目录', busy: true });
     document.querySelector<HTMLButtonElement>('.acu-notice-bubble__close')!.click();
     await tick();
     toggle().click();
     await tick();
-    expect(document.querySelector('.acu-notice-bubble__heading')?.textContent).toBe('剧情推进');
+    expect(document.querySelector('.acu-notice-bubble__heading')?.textContent).toBe('Đẩy cốt truyện');
     expect(body()).toBe('分析记忆目录');
     task.update('整理最终提示词');
     await tick();
@@ -968,7 +1023,7 @@ describe("DashboardPage", () => {
     await tick();
     expect(settings.deskPetShowRealWork).toBe(true);
     expect(saveSettings).toHaveBeenCalledTimes(savesBeforeRealWorkToggle + 2);
-    expect(document.querySelector('.acu-notice-bubble__heading')?.textContent).toBe('剧情推进');
+    expect(document.querySelector('.acu-notice-bubble__heading')?.textContent).toBe('Đẩy cốt truyện');
     task.update('普通气泡持续显示工作进度');
     await tick();
     expect(body()).toBe('普通气泡持续显示工作进度');
@@ -1024,7 +1079,7 @@ describe("DashboardPage", () => {
     storageButtons[1].click();
     await new Promise((r) => setTimeout(r, 0));
 
-    expect(document.body.textContent || "").toContain("Chuyển chế độ lưu trữ thất bại, xem chi tiết trong nhật ký chạy");
+    expect(document.body.textContent || "").toContain("Chuyển chế độ lưu trữ thất bại: switch failed");
     const { getAllLogs } = await import("../../../src/shared/log-buffer");
     expect(getAllLogs().some((entry) => entry.message.includes("switch failed"))).toBe(true);
 
@@ -1066,7 +1121,7 @@ describe("DashboardPage", () => {
     ).toContain("Nhập từ ngoài");
     expect(
       document.querySelector(".acu-v2-sidebar")?.textContent || "",
-    ).not.toContain("交火模式");
+    ).not.toContain("Chế độ giao hỏa");
 
     const continuationToggle = document.querySelector(
       'button[data-acu-toggle-key="continuationPageEnabled"]',
@@ -1173,7 +1228,7 @@ describe("DashboardPage", () => {
 
     const text =
       document.querySelector(".acu-v2-dashboard-page")?.textContent || "";
-    expect(text).not.toContain("启用条件模板功能");
+    expect(text).not.toContain("mẫu có điều kiện");
     expect(
       document.querySelector(
         'button[data-acu-toggle-key="promptTemplateEnabled"]',
@@ -1223,7 +1278,7 @@ describe('零层面板入口反馈', () => {
   async function mountPanel() {
     vi.resetModules();
     const { createApp, ref, nextTick } = await import('vue');
-    const view = ref({ status: 'disabled', intent: false, label: '已关闭',
+    const view = ref({ status: 'disabled', intent: false, label: 'Đã tắt',
       detail: '当前聊天尚未启用。', revision: null, headTurnId: null });
     const controls = ref({ apiPresetName: '', branchId: '', branches: [], heads: [],
       canSend: false, canExit: false, pendingTurn: null });
@@ -1232,7 +1287,7 @@ describe('零层面板入口反馈', () => {
     const submit = vi.fn(async () => false);
     const setEnabled = vi.fn(async (enabled: boolean) => {
       view.value = { ...view.value, status: enabled ? 'unverified' : 'disabled',
-        intent: enabled, label: enabled ? '已开启' : '已关闭' };
+        intent: enabled, label: enabled ? 'Đã bật' : 'Đã tắt' };
       controls.value = { ...controls.value, canSend: enabled };
       return true;
     });
@@ -1264,7 +1319,7 @@ describe('零层面板入口反馈', () => {
     const send = Array.from(root.querySelectorAll<HTMLButtonElement>('button'))
       .find(button => button.textContent === 'Gửi lượt logic')!;
     const input = root.querySelector<HTMLInputElement>('.acu-input-shell--text input')!;
-    input.value = '开始';
+    input.value = 'Bắt đầu';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     await nextTick();
     expect(toggle.disabled).toBe(true);
@@ -1286,8 +1341,8 @@ describe('零层面板入口反馈', () => {
     send.click();
     await status.submit.mock.results[0].value;
     await nextTick();
-    expect(status.submit).toHaveBeenCalledWith('开始');
-    expect(input.value).toBe('开始');
+    expect(status.submit).toHaveBeenCalledWith('Bắt đầu');
+    expect(input.value).toBe('Bắt đầu');
     status.submit.mockResolvedValueOnce(true);
     send.click();
     expect(status.submit).toHaveBeenCalledTimes(2);

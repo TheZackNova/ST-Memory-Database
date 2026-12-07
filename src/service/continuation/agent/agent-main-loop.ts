@@ -260,11 +260,22 @@ export function evaluateArcArchitectDispatch_ACU(context: AgentResolveContext_AC
   };
 }
 
+function storyArcNeedsMaintenance_ACU(context: AgentResolveContext_ACU): boolean {
+  const completedStageNumbers = context.execution.task.stages
+    .filter(stage => stage.status === 'completed')
+    .map(stage => stage.stageNumber);
+  return !hasActiveStoryArc_ACU(context.moduleSnapshot)
+    || !hasActiveStoryArcVolume_ACU(context.moduleSnapshot)
+    || findUnregisteredStageNumbers_ACU(context.moduleSnapshot, completedStageNumbers).length > 0;
+}
+
+
 /**
  * 主 Agent 输出被协议层拒绝时的回灌文本：错误原因 + 按当前状态给出的最可能合法动作样例。
  * 快速模型对“照这个样子写”远比对“请修正”服从；样例按状态选择，避免把不合时宜的动作推给它。
  */
 export function renderMainProtocolRejection_ACU(reason: string, execution: ContinuationAgentExecutionContext_ACU, allowDelegate: boolean, toolMode: AgentToolMode_ACU = 'json'): string {
+  const arcMaintenance = reason.includes('故事总纲') && reason.includes('arc-architect');
   const correction = reason.includes('correct_materials') || reason.includes('settlementStartIndex');
   const sqlExample = '<SQL giới hạn không rỗng, dựa trên chính văn thật, ID thật và số hiệu chỉnh hiện tại của mô-đun>';
   const correctionGuide = 'reason là căn cứ chỉnh sửa không rỗng; sql là INSERT/UPDATE/DELETE giới hạn không rỗng. Cả hai phải nằm trong cùng một hành động, không được đặt SQL trong thought hoặc ngoài hành động. Chỉ dùng settlementStartIndex khi người dùng yêu cầu rõ ràng đổi điểm truy ngược, và phải kèm userMessageId của tin nhắn người dùng thật mới nhất; không bỏ qua lịch sử chỉ để sửa lỗi định dạng. hooks chỉ ghi summary, status, importance, planted_index, planned_payoff; expected_revision chỉ đặt trong WHERE, không ghi recent_floor và không tự tăng phiên bản.';
@@ -275,6 +286,11 @@ export function renderMainProtocolRejection_ACU(reason: string, execution: Conti
     ];
     if (correction) return [...hints, correctionGuide,
       `Cấu trúc tối thiểu để chỉnh sửa tư liệu: gọi correct_materials với tham số ${JSON.stringify({ reason: 'Căn cứ chỉnh sửa đã xác minh', sql: sqlExample })}. Không được nộp nguyên nội dung mẫu; nếu không có chỉnh sửa thực tế thì đừng gọi correct_materials.`].join('\n');
+    if (arcMaintenance) {
+      hints.push('Tổng cương câu chuyện hiện chưa đủ điều kiện thực thi, không được gọi open_round; hãy gọi delegate arc-architect trước, nêu rõ căn cứ cốt truyện và chỗ thiếu cụ thể, sửa và lưu thành công rồi mới open_round.');
+      if (allowDelegate) hints.push('Gọi delegate, agentName dùng arc-architect, prompt nêu rõ chỗ thiếu của tổng cương và căn cứ cốt truyện, reads dùng $STORY_ARC.');
+      return hints.join('\n');
+    }
     hints.push('Viết tiếp bình thường thì gọi open_round, tham số focus là tiêu điểm cảnh của lượt này; tổng cương, dàn ý, bảo trì, hoạch định, chỉ dẫn và chung thẩm do quy trình cố định sắp xếp, không giao lại bảo trì và hoạch định.');
     hints.push('Khi vẫn thiếu sự thật cụ thể thì gọi read (reads không rỗng) hoặc search (query không rỗng); không đọc lại tư liệu đã được đưa vào đầy đủ.');
     if (allowDelegate) hints.push('Chỉ gọi delegate khi thật sự cần lập kế hoạch lại, sao chép tên agent trong danh mục và nêu căn cứ cùng các điều cấm.');
@@ -289,6 +305,11 @@ export function renderMainProtocolRejection_ACU(reason: string, execution: Conti
   if (correction) return [...lines, correctionGuide,
     JSON.stringify({ action: 'correct_materials', reason: 'Căn cứ chỉnh sửa đã xác minh', sql: sqlExample }),
     'Không được nộp nguyên nội dung mẫu; nếu không có chỉnh sửa thực tế thì dùng open_round, không dùng SQL rỗng hay điểm khởi đầu giả để qua kiểm tra.'].join('\n');
+  if (arcMaintenance) {
+    lines.push('Tổng cương câu chuyện hiện chưa đủ điều kiện thực thi, không được gọi open_round; hãy giao arc-architect sửa tổng cương trước, lưu thành công rồi mới xuất open_round.');
+    lines.push(JSON.stringify({ action: 'delegate', delegations: [{ agentName: 'arc-architect', prompt: 'Dựa trên cốt truyện thật hiện tại và chỗ thiếu của tổng cương, bổ sung tổng cương câu chuyện; nêu rõ căn cứ sửa, lưu thành công rồi mới tiếp tục.', reads: ['$STORY_ARC'] }] }));
+    return lines.join('\n');
+  }
   lines.push('{"action":"open_round","focus":"Tiêu điểm cảnh xác định theo mục tiêu lượt này và chính văn thật"}');
   lines.push('Viết tiếp bình thường do open_round khởi động quy trình cố định, tự động chuẩn bị tổng cương, dàn ý và hoàn tất bảo trì, hoạch định, chỉ dẫn, chung thẩm; không giao lại bảo trì hoặc hoạch định.');
   lines.push('Khi cần đối chiếu chỗ thiếu cụ thể thì xuất {"action":"read","reads":["Địa chỉ được cấp quyền thật"]} hoặc {"action":"search","query":"Chỗ thiếu cụ thể"}, không đọc lại tư liệu đã được đưa vào đầy đủ.');
@@ -561,6 +582,8 @@ export class ContinuationAgentTurnPlanner_ACU {
     let snapshot = this.dependencies.readModuleSnapshot(chat);
     const context: AgentResolveContext_ACU = {
       chat,
+      // 正文读集固定在首次异步等待前；第三方后处理不改变本轮已取得的输入。
+      storyChat: chat.map(message => message && typeof message === 'object' ? { ...message } : message),
       moduleSnapshot: snapshot,
       settledThroughIndex: snapshot.settledThroughIndex,
       execution: request.readContext(),
@@ -699,6 +722,7 @@ export class ContinuationAgentTurnPlanner_ACU {
       && !session.snapshot().messages.some(message => message.kind === 'user' && message.digest !== '创建续写任务')
       && (!resumedState || (resumedState.nextIteration === 1 && resumedState.ledger.delegationsUsed === 0
         && resumedState.ledger.outcomes.length === 0));
+    const storyArcNeedsMaintenance = (): boolean => storyArcNeedsMaintenance_ACU(context);
     // 换轮通告只在游标真的变了时追加：同一轮内的中断恢复不重复通告，否则模型会以为又开了一轮。
     if (session.turnKey && lastAnnouncedTurnKey_ACU(session.snapshot()) !== session.turnKey) {
       const visible = session.snapshot().messages;
@@ -728,7 +752,7 @@ export class ContinuationAgentTurnPlanner_ACU {
         session.record([{
           kind: 'tool',
           text: renderAgentToolResults_ACU(fresh),
-          digest: fresh.map(outcome => `${outcome.agentName}${outcome.ok ? '成功' : '未采用'}`).join('、'),
+          digest: fresh.map(outcome => `${outcome.agentName}${outcome.ok ? '成功' : '未采用'}`).join(', '),
           turnKey: session.turnKey,
         }]);
       }
@@ -753,7 +777,7 @@ export class ContinuationAgentTurnPlanner_ACU {
       const escalatedBatches = new Set<string>();
       while (iteration <= budget.maxIterations || postReviewDecisionAvailable || maintenanceConvergenceAvailable) {
         if (request.signal?.aborted) {
-          throw new ContinuationValidationError_ACU(createContinuationError_ACU('CONTINUATION_INTERNAL_REQUEST_STALE', 'agent_loop', 'Việc hoạch định lượt này đã bị người dùng ngắt', false));
+          throw new ContinuationValidationError_ACU(createContinuationError_ACU('CONTINUATION_INTERNAL_REQUEST_STALE', 'agent_loop', 'Lượt lập kế hoạch này đã bị người dùng hủy', false));
         }
         totalCalls += 1;
         if (totalCalls > totalCallLimit) {
@@ -775,7 +799,8 @@ export class ContinuationAgentTurnPlanner_ACU {
         const lifecycle = { outlineMaintenanceReserveAvailable, convergenceOnly: maintenanceConvergenceAvailable };
         await this.ensureRuntimeSnapshot_ACU(request, session, context, ledger, budget, iteration, toolUsage, gateConfig, toolMode, lifecycle);
         // 未执行的本轮由程序开局；已执行动作、工作流升级与终审后的裁决仍交给主 Agent。
-        const directOpening = openingAvailable && iteration === 1 && totalCalls === 1 && !postReviewDecisionAvailable;
+        const directOpening = openingAvailable && iteration === 1 && totalCalls === 1 && !postReviewDecisionAvailable
+          && !storyArcNeedsMaintenance();
         const openingFocus = context.execution.turn?.goal?.trim() || context.originInstruction.trim() || 'Lượt viết tiếp này';
         const round = directOpening
           ? {
@@ -843,7 +868,7 @@ export class ContinuationAgentTurnPlanner_ACU {
             postReviewDecisionAvailable = false;
             session.turnKey = conversationTurnKeyOf();
           }
-          session.record([{ kind: 'tool', text: JSON.stringify(receipt), digest: '进度校准回执', turnKey: session.turnKey }]);
+          session.record([{ kind: 'tool', text: JSON.stringify(receipt), digest: 'Biên nhận hiệu chỉnh tiến độ', turnKey: session.turnKey }]);
           if (receipt.status === 'committed') {
             session.record([{ kind: 'turn', text: buildAgentTurnAnnouncement_ACU(context, false), digest: describeRunLabel_ACU(context), turnKey: session.turnKey }]);
           }
@@ -856,7 +881,7 @@ export class ContinuationAgentTurnPlanner_ACU {
 
         if (action.kind === 'correct_materials') {
           const receipt = await correctAgentMaterials_ACU({
-            action, chat, conversation: session.snapshot(),
+            action, chat, storyChat: context.storyChat, conversation: session.snapshot(),
             storage: this.dependencies.moduleCommitStorage,
             isCurrent: () => !request.signal?.aborted && request.isInternalRequestCurrent(identitySeed),
             completedStages: context.execution.task.stages.filter(stage => stage.status === 'completed').map(stage => stage.stageNumber),
@@ -864,7 +889,7 @@ export class ContinuationAgentTurnPlanner_ACU {
           context.moduleSnapshot = this.dependencies.readModuleSnapshot(chat);
           context.settledThroughIndex = context.moduleSnapshot.settledThroughIndex;
           snapshot = context.moduleSnapshot;
-          session.record([{ kind: 'tool', text: JSON.stringify(receipt), digest: '主会话纠正回执', turnKey: session.turnKey }]);
+          session.record([{ kind: 'tool', text: JSON.stringify(receipt), digest: 'Biên nhận chỉnh sửa của phiên chính', turnKey: session.turnKey }]);
           await session.flush();
           logAgentSession_ACU({ kind: 'thought', title: 'Biên nhận chỉnh sửa của phiên chính', detail: JSON.stringify(receipt), ok: receipt.status === 'committed' });
           iteration += 1;
@@ -1449,6 +1474,14 @@ export class ContinuationAgentTurnPlanner_ACU {
           if (nativeCalls.length) throw new Error('Lần này không có hàm nào để gọi, hành động phải được viết thành đối tượng JSON');
           action = parseAgentMainOutput_ACU(rawText, AGENT_PREFILLS_ACU.main, allowDelegate);
         }
+        if (action.kind === 'open_round' && storyArcNeedsMaintenance_ACU(context)) {
+          throw new ContinuationValidationError_ACU(createContinuationError_ACU(
+            'CONTINUATION_AGENT_PROTOCOL_INVALID',
+            'agent_loop',
+            '故事总纲尚未完整，当前不能 open_round；请先 delegate arc-architect，写明剧情依据和具体缺口，修复保存成功后再继续。',
+            false,
+          ));
+        }
         // 没有可执行的大纲轮次就不存在「本轮」，finalize 无从谈起；拒绝并回灌，让主 Agent 先走大纲子代理。
         if (action.kind === 'finalize' && !request.readContext().turn) {
           throw new ContinuationValidationError_ACU(createContinuationError_ACU('CONTINUATION_AGENT_PROTOCOL_INVALID', 'agent_loop', 'Hiện không có lượt dàn ý khả thi nên không thể finalize; hãy giao outline-architect tạo hoặc tiếp tục dàn ý trước', false));
@@ -1829,10 +1862,10 @@ export class ContinuationAgentTurnPlanner_ACU {
   private moduleFieldWrite_ACU(chat: any[], context: AgentResolveContext_ACU) {
     const targetIndex = chat.length - 1;
     const message = chat[targetIndex];
-    const dispatchTarget = { message, swipeId: readMessageSwipeId_ACU(message) };
+    const dispatchTarget = { index: targetIndex, swipeId: readMessageSwipeId_ACU(message) };
     const completedStages = context.execution.task.stages.filter(stage => stage.status === 'completed').map(stage => stage.stageNumber);
     return ({ role, sql, resolvePage, isCurrent, revisionWindow, expectedRevisions }: { role: AgentSubagentName_ACU; sql: string; resolvePage: (handle: string) => AgentFieldPage_ACU | null; isCurrent?: () => boolean; revisionWindow?: AgentModuleRevisionWindow_ACU; expectedRevisions?: Partial<AgentModuleSnapshot_ACU['revisions']> }) => commitAgentModuleFieldWrites_ACU({
-      chat, targetIndex, dispatchTarget, role, sql, resolvePage, isCurrent, completedStages, revisionWindow, expectedRevisions,
+      chat, storyChat: context.storyChat, targetIndex, dispatchTarget, role, sql, resolvePage, isCurrent, completedStages, revisionWindow, expectedRevisions,
       storage: this.dependencies.moduleCommitStorage,
     });
   }
@@ -1852,70 +1885,6 @@ export class ContinuationAgentTurnPlanner_ACU {
     toolMode: AgentToolMode_ACU,
     apiDependencies?: ContinuationApiPresetDependencies_ACU,
   ): Promise<void> {
-    const completedStageNumbers = context.execution.task.stages
-      .filter(stage => stage.status === 'completed')
-      .map(stage => stage.stageNumber);
-    const needsArcMaintenance = !hasActiveStoryArc_ACU(context.moduleSnapshot)
-      || !hasActiveStoryArcVolume_ACU(context.moduleSnapshot)
-      || findUnregisteredStageNumbers_ACU(context.moduleSnapshot, completedStageNumbers).length > 0;
-
-    if (needsArcMaintenance) {
-      const entryId = logAgentSession_ACU({
-        kind: 'delegation',
-        agentName: 'arc-architect',
-        title: 'Quy trình cố định bảo trì tổng cương câu chuyện',
-        detail: action.focus,
-        status: 'running',
-      });
-      try {
-        const preset = this.dependencies.resolveApiPreset(request.settings, 'arcArchitect', 'agent_delegate', apiDependencies);
-        const result = await this.dependencies.subagentRuntime.run({
-          delegation: { agentName: 'arc-architect', prompt: `Quy trình cố định bảo trì tổng cương câu chuyện. Tiêu điểm: ${action.focus}`, reads: [] },
-          toolMode,
-          roundId: session.turnKey,
-          settings: request.settings,
-          resolveContext: context,
-          budget,
-          preset,
-          createIdentity: (_agentName, attempt) => ({ ...request.createInternalRequestIdentity(attempt), source: 'agent_subagent' }),
-          isCurrent: identity => request.isInternalRequestCurrent(identity),
-          signal: request.signal,
-          readRoundState,
-          writeSql: this.moduleFieldWrite_ACU(chat, context),
-          mainSnapshot: this.subagentTail_ACU(session),
-          mainHistory: session.history().filter(message => message.content !== USER_PREFILL_CONTENT_ACU && !message.content.startsWith('【运行时快照】\n')),
-        });
-        if (result.usedFieldWrites) context.moduleSnapshot = this.dependencies.readModuleSnapshot(chat);
-        if (!result.usedFieldWrites && result.arc && (result.arc.delta.storyArc.length || result.arc.delta.storyArcPatches.length)) {
-          const delta = mergeAgentDeltaRevisions_ACU(result.arc.delta, result.readRevisions);
-          const applied = await applyAgentModuleDeltaViaSql_ACU(
-            context.moduleSnapshot,
-            delta,
-            result.writes,
-            Math.max(0, chat.length - 1),
-            completedStageNumbers,
-            { onViolation: () => undefined, agentName: 'arc-architect' },
-            agentStoryEvidenceFloorIndexes_ACU(chat),
-          );
-          context.moduleSnapshot = applied.snapshot;
-          await this.persistSnapshot_ACU(chat, applied.snapshot);
-        }
-        const arcReady = hasActiveStoryArc_ACU(context.moduleSnapshot) && hasActiveStoryArcVolume_ACU(context.moduleSnapshot)
-          && findUnregisteredStageNumbers_ACU(context.moduleSnapshot, completedStageNumbers).length === 0;
-        if (!arcReady) {
-          const missing = (result.unresolvedIssues ?? []).map(issue => `${issue.path}: ${issue.message}`).join('; ');
-          failLoop_ACU('CONTINUATION_AGENT_PROTOCOL_INVALID', missing
-            ? `Tổng cương của quy trình cố định còn thiếu cột, các cột đã ghi được giữ lại. ${missing}`
-            : 'Việc bảo trì tổng cương của quy trình cố định không tạo ra tổng cương hoạt động và tập đang hoạt động khả thi');
-        }
-        updateAgentSession_ACU(entryId, { title: 'Quy trình cố định đã bảo trì tổng cương câu chuyện', detail: result.arc?.summary || 'Tổng cương đã được ghi theo từng cột', ok: true });
-      } catch (error) {
-        const reason = compactAgentProtocolError_ACU(error);
-        updateAgentSession_ACU(entryId, { title: 'Quy trình cố định bảo trì tổng cương câu chuyện thất bại', detail: reason, ok: false });
-        throw error;
-      }
-    }
-
     context.execution = request.readContext();
     if (context.execution.turn) return;
     if (!request.applyOutline) {
@@ -1984,7 +1953,7 @@ export class ContinuationAgentTurnPlanner_ACU {
       settlementStartIndex: unsettled.startIndex,
       canAdvanceSettlement: unsettled.hiddenCount === 0 && !context.moduleSnapshot.settlementBoundary,
       completedStageNumbers: context.execution.task.stages.filter(stage => stage.status === 'completed').map(stage => stage.stageNumber),
-      evidenceFloorIndexes: agentStoryEvidenceFloorIndexes_ACU(chat),
+      evidenceFloorIndexes: agentStoryEvidenceFloorIndexes_ACU(context.storyChat ?? chat),
       runAgent: async call => {
         if (call.billing === 'opening') {
           const used = ledger.perAgent.get(call.agentName) ?? 0;
@@ -2072,7 +2041,7 @@ export class ContinuationAgentTurnPlanner_ACU {
   private renderUnsettledRange_ACU(context: AgentResolveContext_ACU): string {
     const selection = resolveAgentUnsettledStoryWindow_ACU(context);
     const start = selection.startIndex;
-    const last = context.chat.length - 1;
+    const last = (context.storyChat ?? context.chat).length - 1;
     const hiddenNote = selection.hiddenCount > 0
       ? `${selection.hiddenCount} tầng AI chưa quyết toán sớm hơn nằm ngoài cửa sổ chính văn có thể đọc, lượt này không quyết toán từng tầng và cũng không đẩy mức nước quyết toán liên tục; cốt truyện sớm được truy lại qua tổng quan sự kiện và kỷ yếu.` : '';
     if (!selection.floors.length) return hiddenNote
@@ -2437,7 +2406,7 @@ export class ContinuationAgentTurnPlanner_ACU {
       if (result.maintainer) {
         try {
           const delta = mergeAgentDeltaRevisions_ACU(result.maintainer.delta, result.readRevisions);
-          let applied = result.usedFieldWrites ? nextSnapshot : (await applyAgentModuleDeltaViaSql_ACU(nextSnapshot, delta, result.writes, chat.length - 1, [], undefined, agentStoryEvidenceFloorIndexes_ACU(chat))).snapshot;
+          let applied = result.usedFieldWrites ? nextSnapshot : (await applyAgentModuleDeltaViaSql_ACU(nextSnapshot, delta, result.writes, chat.length - 1, [], undefined, agentStoryEvidenceFloorIndexes_ACU(context.storyChat ?? chat))).snapshot;
           // 兼容派工也只记录实际窗口；旧正文未处理时保留连续结算水位。
           const selection = resolveAgentUnsettledStoryWindow_ACU(context);
           const settledTarget = chat.length - 1;
@@ -2503,7 +2472,7 @@ export class ContinuationAgentTurnPlanner_ACU {
           const completedStageNumbers = context.execution.task.stages
             .filter(stage => stage.status === 'completed')
             .map(stage => stage.stageNumber);
-          const applied = result.usedFieldWrites ? nextSnapshot : (await applyAgentModuleDeltaViaSql_ACU(nextSnapshot, delta, result.writes, chat.length - 1, completedStageNumbers, undefined, agentStoryEvidenceFloorIndexes_ACU(chat))).snapshot;
+          const applied = result.usedFieldWrites ? nextSnapshot : (await applyAgentModuleDeltaViaSql_ACU(nextSnapshot, delta, result.writes, chat.length - 1, completedStageNumbers, undefined, agentStoryEvidenceFloorIndexes_ACU(context.storyChat ?? chat))).snapshot;
           // 与结算分支的区别：只换快照，不推进 settledThroughIndex。
           // 立总纲不等于把未结算正文结算掉，推水位会让伏笔账本永久落后于剧情。
           if (applied !== nextSnapshot) { nextSnapshot = applied; snapshotChanged = true; }

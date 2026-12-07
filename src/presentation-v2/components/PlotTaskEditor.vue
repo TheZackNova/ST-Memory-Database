@@ -11,7 +11,7 @@
             @change="patch({ name: String($event) })"
           />
         </AcuFormRow>
-        <AcuFormRow label="Số giai đoạn" hint="Cùng giai đoạn chạy song song, khác giai đoạn chạy tuần tự">
+        <AcuFormRow label="Số giai đoạn" hint="Cùng số giai đoạn thì chạy đồng thời, số giai đoạn nhỏ chạy xong mới tới số lớn.">
           <AcuInput
             type="number"
             :min="1"
@@ -42,7 +42,7 @@
       <div class="acu-v2-plot-task-editor__grid">
         <AcuFormRow
           label="Trích theo thẻ"
-          hint="Ví dụ recall,supplement, chỉ áp dụng cho tác vụ này"
+          hint="Ví dụ recall,supplement, chỉ có hiệu lực với tác vụ hiện tại."
         >
           <AcuInput
             type="text"
@@ -50,14 +50,14 @@
             @change="patch({ extractTags: String($event) })"
           />
         </AcuFormRow>
-        <AcuFormRow label="Thẻ ghi khi trích xuất" hint="Ưu tiên cao hơn trích theo thẻ; để trống thì không thêm">
+        <AcuFormRow label="Thẻ ghi khi trích xuất" hint="Ưu tiên cao hơn trích xuất thẻ, để trống thì không thêm.">
           <AcuInput
             type="text"
             :model-value="task.extractInjectTags"
             @change="patch({ extractInjectTags: String($event) })"
           />
         </AcuFormRow>
-        <AcuFormRow label="Độ dài phản hồi tối thiểu" hint="Ngắn hơn mức này sẽ tự thử lại">
+        <AcuFormRow label="Độ dài phản hồi tối thiểu" hint="Phản hồi ngắn hơn số ký tự này sẽ tự thử lại.">
           <AcuInput
             type="number"
             :min="0"
@@ -74,12 +74,12 @@
     <fieldset class="acu-v2-plot-task-editor__section">
       <legend>Điều khiển tác vụ Agent</legend>
       <p class="acu-v2-plot-task-editor__hint">
-        Mô tả và điều kiện kích hoạt là căn cứ để chế độ agent quyết định tác vụ có chạy không, có nối chuỗi không và thứ tự trước sau. Khi để trống hết và chưa bật điều khiển Agent, vẫn chạy theo trạng thái bật, số giai đoạn và thứ tự ban đầu.
+        Mô tả và điều kiện kích hoạt điền bên dưới giúp Agent quyết định có chạy tác vụ này không và chạy theo thứ tự nào. Để trống thì chạy theo số giai đoạn và thứ tự gốc.
       </p>
       <div class="acu-v2-plot-task-editor__grid acu-v2-plot-task-editor__grid--wide">
         <AcuFormRow
           label="Mô tả tác vụ"
-          hint="Mô tả tác vụ đẩy này phụ trách việc gì. Để trống thì không tham gia phán đoán của Agent Skill."
+          hint="Ghi rõ tác vụ này phụ trách gì; để trống thì Agent sẽ không tự chọn nó."
         >
           <AcuTextarea
             :model-value="task.description"
@@ -92,7 +92,7 @@
         </AcuFormRow>
         <AcuFormRow
           label="Điều kiện kích hoạt"
-          hint="Mô tả khi nào nên chạy tác vụ này. Để trống thì giữ logic ban đầu."
+          hint="Ghi rõ trường hợp nào thì kích hoạt tác vụ này; để trống thì theo quy tắc gốc."
         >
           <AcuTextarea
             :model-value="task.triggerWhen"
@@ -134,7 +134,7 @@
       </div>
 
       <div class="acu-v2-plot-task-editor__grid">
-        <AcuFormRow label="Giai đoạn ưu tiên" hint="Tham chiếu sắp xếp của Agent; để trống thì không chỉ định.">
+        <AcuFormRow label="Giai đoạn ưu tiên" hint="Để Agent tham khảo khi sắp thứ tự, để trống thì không chỉ định.">
           <AcuInput
             type="number"
             :min="1"
@@ -143,7 +143,7 @@
             @change="patchAgentControl({ preferredStage: parseOptionalPositiveInteger($event) })"
           />
         </AcuFormRow>
-        <AcuFormRow label="Thứ tự ưu tiên" hint="Tham chiếu sắp xếp trong giai đoạn; để trống thì không chỉ định.">
+        <AcuFormRow label="Thứ tự ưu tiên" hint="Thứ tự trước sau tham khảo trong cùng giai đoạn, để trống thì không chỉ định.">
           <AcuInput
             type="number"
             :min="0"
@@ -157,7 +157,7 @@
       <div class="acu-v2-plot-task-editor__grid acu-v2-plot-task-editor__grid--wide">
         <AcuFormRow
           label="ID tác vụ phụ thuộc"
-          hint="Phân cách bằng dấu phẩy. Agent khi sắp xếp nên chạy các tác vụ này trước; phụ thuộc không hợp lệ hoặc vòng sẽ được kiểm tra lúc chạy."
+          hint="Phân tách bằng dấu phẩy, điền tên các tác vụ bắt buộc chạy trước tác vụ hiện tại."
         >
           <AcuInput
             type="text"
@@ -168,7 +168,7 @@
         </AcuFormRow>
         <AcuFormRow
           label="ID tác vụ chặn"
-          hint="Phân cách bằng dấu phẩy. Dùng để báo Agent biết tác vụ này không nên chạy cùng với những tác vụ nào."
+          hint="Phân tách bằng dấu phẩy, điền tên các tác vụ không nên chạy cùng lúc với tác vụ hiện tại."
         >
           <AcuInput
             type="text"
@@ -184,7 +184,7 @@
       <legend>API dùng cho tác vụ hiện tại</legend>
       <AcuFormRow
         label="Preset API"
-        hint="Chọn riêng preset API cho tác vụ hiện tại, mặc định kế thừa trang đẩy cốt truyện. Ưu tiên: tác vụ > trang đẩy cốt truyện > API đang dùng. Lưu toàn cục, không ghi vào preset."
+        hint="Chọn preset API riêng cho tác vụ hiện tại, không chọn thì theo trang đẩy cốt truyện. Chỉ lưu cục bộ, không xuất kèm preset."
       >
         <AcuSelect
           :options="taskApiSelectOptions"

@@ -250,7 +250,7 @@ export async function injectImportedSelectedCore_ACU(
 
         for (let i = status.currentIndex; i < allChunks.length; i++) {
             const chunk = allChunks[i] || {};
-            const mockMessage = { is_user: false, mes: String(chunk.content || ''), name: '导入文本' };
+            const mockMessage = { is_user: false, mes: String(chunk.content || ''), name: 'Văn bản nhập' };
             let success = false;
             let lastError = '';
 
@@ -446,10 +446,17 @@ export async function finalizeImportAndCleanup_ACU(
         });
     }
 
-    // 3. 注入世界书
+    // 3. 注入世界书（外部导入默认开启严格失败检测：写入失败时立即中止清理，保护 ImportedJsonData 与分块断点）
     const originalData = currentJsonTableData_ACU;
     _set_currentJsonTableData_ACU(finalDataForInjection);
-    await updateReadableLorebookEntry_ACU(true, true, importTarget);
+    try {
+        await updateReadableLorebookEntry_ACU(true, true, importTarget);
+    } catch (error: any) {
+        _set_currentJsonTableData_ACU(originalData);
+        const errMsg = error?.message || String(error || 'Lỗi không xác định');
+        logError_ACU('[外部导入] 最终世界书写入失败，已中止后续清理以保留 ImportedJsonData 源条目与分块断点:', error);
+        return { success: false, error: `Ghi sổ thế giới cuối cùng thất bại, đã giữ nguồn dữ liệu nhập và điểm dừng phân khối: ${errMsg}` };
+    }
     _set_currentJsonTableData_ACU(originalData);
     logDebug_ACU('[外部导入] Final worldbook entries created from ImportedJsonData source entry.');
 

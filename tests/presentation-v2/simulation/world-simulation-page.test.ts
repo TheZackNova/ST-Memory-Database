@@ -91,7 +91,7 @@ function setTask(status: 'paused' | 'running' | 'completed' = 'paused', stopReas
   next.envelope.stages = [{ stageId: 'stage', stageNumber: 1, status: 'running', activeRevision: 1, revisions: [{ revision: 1, createdAt: 1, reason: 'initial', replanInstruction: '', frozen: true, plan: { schemaVersion: 1, title: '北境阶段', objective: '核实边境压力', impactScope: [], factsToVerify: [], plannedTools: [], plannedSpecialists: [], expectedLedgerChanges: [], convergenceConditions: [], blockingConditions: [], completedSteps: [], nextStep: '' } }] }] as any;
   next.session.running = status === 'running';
   snapshot.value = next;
-  statusText.value = status === 'running' ? '运行中' : status === 'paused' ? '已暂停 · 用户手动停止' : '已完成';
+  statusText.value = status === 'running' ? 'Đang chạy' : status === 'paused' ? '已暂停 · 用户手动停止' : '已完成';
   stageText.value = '第 1 阶段';
   revisionText.value = 'revision 1';
 }
@@ -355,7 +355,7 @@ describe('WorldSimulationPage', () => {
     expect(host.textContent).not.toContain('Lần ghi cần sửa');
     button(host, 'Tín hiệu ngoài cảnh')!.click();
     await nextTick();
-    expect(host.textContent).toContain('Đoạn 〈与此同时〉 được dựng theo sổ cái hiện tại');
+    expect(host.textContent).toContain('Bản xem trước〈与此同时〉chuẩn bị ghi vào tầng AI');
     expect(host.textContent).toContain('北境压力上升');
 
     button(host, 'Xóa sạch một chạm')!.click();

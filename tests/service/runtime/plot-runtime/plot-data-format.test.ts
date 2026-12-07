@@ -21,18 +21,23 @@ vi.mock('../../../../src/data/gateways/character-gateway', () => ({
 }));
 
 vi.mock('../../../../src/data/gateways/worldbook-gateway', () => ({
+  createLorebookReadGuard_ACU: vi.fn(async () => async (_names?: string[]) => {}),
   getLorebookEntries_ACU: vi.fn(async () => []),
+  getLorebookEntriesRequired_ACU: (...args: any[]) => getLorebookEntries_ACU(...args as [string]),
+  listLorebooks_ACU: vi.fn(async () => ['book1']),
 }));
 
 vi.mock('../../../../src/service/worldbook/injection-engine', () => ({
   getIsolationPrefix_ACU: vi.fn(() => 'ACU_'),
 }));
 
+import { getLorebookEntries_ACU } from '../../../../src/data/gateways/worldbook-gateway';
 import {
   formatTableDataForLLM_ACU,
   formatOutlineTableForPlot_ACU,
   formatSummaryIndexForPlot_ACU,
   getSummaryIndexContentForPlot_ACU,
+  unwrapEventOverviewShell_ACU,
 } from '../../../../src/service/runtime/plot-runtime/plot-data-format';
 
 const mockTables = {
@@ -106,6 +111,60 @@ describe('formatSummaryIndexForPlot_ACU', () => {
     expect(result.success).toBe(false);
     expect(result.content).toContain('Chỉ mục kỷ yếu');
   });
+  it('纪要表包含时间跨度列时在 $5 索引行中一并输出', () => {
+    const tablesWithTimeSpan = {
+      sheet_chronicle: {
+        name: '纪要表',
+        content: [
+          ['row_id', '时间跨度', '地点', '纪要', '概览', '编码索引'],
+          ['1', '2026-03-01 08:00 ~ 2026-03-01 09:30', '城门', '详细内容', '初入王城', 'AM0001'],
+        ],
+      },
+    };
+    const result = formatSummaryIndexForPlot_ACU(tablesWithTimeSpan);
+    expect(result.success).toBe(true);
+    expect(result.content).toContain('Columns: Khoảng thời gian, Tổng quan, Mã chỉ mục');
+    expect(result.content).toContain('Khoảng thời gian: 2026-03-01 08:00 ~ 2026-03-01 09:30 | Tổng quan: 初入王城 | Mã chỉ mục: AM0001');
+  });
+  it('纪要表使用 time_span 列名时同样输出时间跨度，无该列时保持原两列格式', () => {
+    const withSnakeCase = {
+      sheet_chronicle: {
+        name: '纪要表',
+        content: [
+          ['row_id', 'time_span', '概要', '编码索引'],
+          ['1', '2026-03-02 10:00 ~ 2026-03-02 11:00', '商议对策', 'AM0002'],
+        ],
+      },
+    };
+    const r1 = formatSummaryIndexForPlot_ACU(withSnakeCase);
+    expect(r1.success).toBe(true);
+    expect(r1.content).toContain('Khoảng thời gian: 2026-03-02 10:00 ~ 2026-03-02 11:00');
+
+    const withoutTimeSpan = {
+      sheet_chronicle: {
+        name: '纪要表',
+        content: [
+          ['row_id', '概览', '编码索引'],
+          ['1', '纯概览行', 'AM0003'],
+        ],
+      },
+    };
+    const r2 = formatSummaryIndexForPlot_ACU(withoutTimeSpan);
+    expect(r2.success).toBe(true);
+    expect(r2.content).toContain('Columns: Tổng quan, Mã chỉ mục');
+    expect(r2.content).toContain('- [0] Tổng quan: 纯概览行 | Mã chỉ mục: AM0003');
+  });
+});
+
+describe('unwrapEventOverviewShell_ACU', () => {
+  it('剥离单层与多层 <已发生的事件概览> 外壳，避免双重包裹', () => {
+    expect(unwrapEventOverviewShell_ACU('<已发生的事件概览>\n| 时间 | 概要 |\n</已发生的事件概览>'))
+      .toBe('| 时间 | 概要 |');
+    expect(unwrapEventOverviewShell_ACU('<已发生的事件概览>\n<已发生的事件概览>\n核心内容\n</已发生的事件概览>\n</已发生的事件概览>'))
+      .toBe('核心内容');
+    expect(unwrapEventOverviewShell_ACU('<已发生的事件概览>A</已发生的事件概览>\n<已发生的事件概览>B</已发生的事件概览>'))
+      .toBe('<已发生的事件概览>A</已发生的事件概览>\n<已发生的事件概览>B</已发生的事件概览>');
+  });
 });
 
 // ═══ getSummaryIndexContentForPlot_ACU ═══
@@ -124,22 +183,21 @@ describe('getSummaryIndexContentForPlot_ACU', () => {
     });
     expect(result).toBeNull();
   });
-  it('character 模式且 getCharLorebooks 失败时返回 null', async () => {
+  it('character 模式绑定读取失败时向上传播，不伪装成没有索引', async () => {
     const { getCharLorebooks_ACU } = await import('../../../../src/data/gateways/character-gateway');
     vi.mocked(getCharLorebooks_ACU).mockRejectedValue(new Error('fail'));
-    const result = await getSummaryIndexContentForPlot_ACU({
+    await expect(getSummaryIndexContentForPlot_ACU({
       plotWorldbookConfig: { source: 'character' },
-    });
-    expect(result).toBeNull();
+    })).rejects.toThrow('fail');
   });
-  it('找到纪要索引条目时返回内容', async () => {
+  it('找到纪要索引条目时返回内容，并自动剥离外层 <已发生的事件概览> 壳防止双重包裹', async () => {
     const { getCharLorebooks_ACU } = await import('../../../../src/data/gateways/character-gateway');
     const { getLorebookEntries_ACU } = await import('../../../../src/data/gateways/worldbook-gateway');
     const { getIsolationPrefix_ACU } = await import('../../../../src/service/worldbook/injection-engine');
     vi.mocked(getCharLorebooks_ACU).mockResolvedValue({ primary: 'book1' } as any);
     vi.mocked(getIsolationPrefix_ACU).mockReturnValue('ACU_');
     vi.mocked(getLorebookEntries_ACU).mockResolvedValue([
-      { comment: 'ACU_TavernDB-ACU-CustomExport-纪要索引', content: '纪要内容', enabled: true },
+      { comment: 'ACU_TavernDB-ACU-CustomExport-纪要索引', content: '<已发生的事件概览>\n纪要内容\n</已发生的事件概览>', enabled: true },
     ] as any);
     const result = await getSummaryIndexContentForPlot_ACU({
       plotWorldbookConfig: { source: 'character' },

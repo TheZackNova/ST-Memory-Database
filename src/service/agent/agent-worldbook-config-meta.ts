@@ -37,6 +37,9 @@ import {
 } from './agent-prompt-template';
 import { saveSettings_ACU } from '../settings/settings-service';
 import { runExclusiveAgentWorldbookOperation_ACU } from './agent-worldbook-operation-lock';
+import { getAgentWorldbookRuntimeRevision_ACU, setLoadedAgentWorldbookControl_ACU } from './agent-worldbook-runtime-state';
+import { logDebug_ACU, logError_ACU, logWarn_ACU } from '../../shared/utils';
+import { classifyLorebookReadError_ACU, summarizeLorebookRuntimeError_ACU } from '../../shared/lorebook-read-error';
 
 export const AGENT_WORLDBOOK_CONFIG_COMMENT_ACU = 'TavernDB-ACU-AgentWorldbookConfig';
 
@@ -138,8 +141,8 @@ function normalizeBookNameList_ACU(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const result: string[] = [];
   for (const item of value) {
-    const name = String(item || '').trim();
-    if (name && !result.includes(name)) result.push(name);
+    const name = typeof item === 'string' ? item : '';
+    if (name.trim() && !result.includes(name)) result.push(name);
   }
   return result;
 }
@@ -279,8 +282,8 @@ function normalizeAgentWorldbookSnapshotForCardState_ACU(value: unknown): AgentW
     : {};
   const books: Record<string, AgentWorldbookControlSnapshotEntry_ACU[]> = {};
   for (const [rawBookName, rawEntries] of Object.entries(booksSource)) {
-    const bookName = String(rawBookName || '').trim();
-    if (!bookName || !Array.isArray(rawEntries)) continue;
+    const bookName = rawBookName;
+    if (!bookName.trim() || !Array.isArray(rawEntries)) continue;
     const entries = rawEntries
       .map(entry => normalizeSnapshotEntry_ACU(entry))
       .filter(Boolean) as AgentWorldbookControlSnapshotEntry_ACU[];
@@ -303,7 +306,7 @@ function normalizeAgentWorldbookStateIdentity_ACU(value: unknown): AgentWorldboo
   if (marker !== AGENT_WORLDBOOK_CONFIG_COMMENT_ACU) return undefined;
   const stateEntryUid = hasValidWorldbookUid_ACU(source.stateEntryUid) ? source.stateEntryUid : undefined;
   const hostBookName = typeof source.hostBookName === 'string' && source.hostBookName.trim()
-    ? source.hostBookName.trim()
+    ? source.hostBookName
     : undefined;
   return { marker, ...(stateEntryUid !== undefined ? { stateEntryUid } : {}), ...(hostBookName ? { hostBookName } : {}) };
 }
@@ -312,7 +315,7 @@ function buildAgentWorldbookStateIdentity_ACU(hostBookName: string, stateEntryUi
   return {
     marker: AGENT_WORLDBOOK_CONFIG_COMMENT_ACU,
     ...(hasValidWorldbookUid_ACU(stateEntryUid) ? { stateEntryUid } : {}),
-    ...(hostBookName.trim() ? { hostBookName: hostBookName.trim() } : {}),
+    ...(hostBookName.trim() ? { hostBookName } : {}),
   };
 }
 
@@ -619,7 +622,11 @@ export async function readAgentWorldbookStateFromWorldbooks_ACU(readContext?: St
 }
 
 export async function readAgentWorldbookControlFromWorldbooks_ACU(readContext?: StrictLorebookReadContext_ACU): Promise<AgentWorldbookControlReadResult_ACU> {
+  const revision = getAgentWorldbookRuntimeRevision_ACU();
   const state = await readAgentWorldbookStateFromWorldbooks_ACU(readContext);
+  if (!readContext) {
+    setLoadedAgentWorldbookControl_ACU(state.source === 'worldbook' ? state.control : null, revision);
+  }
   return {
     control: state.control,
     source: state.source,
@@ -629,6 +636,68 @@ export async function readAgentWorldbookControlFromWorldbooks_ACU(readContext?: 
     writableBookName: state.writableBookName,
     reason: state.reason,
   };
+}
+
+const AGENT_WORLDBOOK_CONTROL_SCOPE_RETRY_DELAYS_MS_ACU = [150, 350] as const;
+
+function waitAgentWorldbookControlRetry_ACU(delayMs: number): Promise<void> {
+  if (delayMs <= 0) return Promise.resolve();
+  return new Promise(resolve => setTimeout(resolve, delayMs));
+}
+
+/** 配置加载阶段读取功能开关；失败只归属 Agent，不影响聊天或剧情初始化。 */
+export async function loadAgentWorldbookRuntimeControl_ACU(
+  revision = getAgentWorldbookRuntimeRevision_ACU(),
+  options: { scopeRetryDelaysMs?: readonly number[] } = {},
+): Promise<void> {
+  const retryDelays = options.scopeRetryDelaysMs ?? AGENT_WORLDBOOK_CONTROL_SCOPE_RETRY_DELAYS_MS_ACU;
+  for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+    const outcome = await runExclusiveAgentWorldbookOperation_ACU(async (): Promise<
+      | { status: 'done' }
+      | { status: 'retry_scope' }
+    > => {
+      if (revision !== getAgentWorldbookRuntimeRevision_ACU()) return { status: 'done' };
+      try {
+        await readAgentWorldbookControlFromWorldbooks_ACU();
+        if (attempt > 0) {
+          logDebug_ACU('[Agent世界书] 功能配置预加载重试成功。', {
+            phase: 'load_control',
+            attempts: attempt + 1,
+          });
+        }
+        return { status: 'done' };
+      } catch (error) {
+        if (!setLoadedAgentWorldbookControl_ACU(null, revision)) return { status: 'done' };
+        const category = classifyLorebookReadError_ACU(error);
+        const summary = summarizeLorebookRuntimeError_ACU(error) || { category };
+        if (category === 'scope_changed') {
+          if (attempt < retryDelays.length) {
+            logDebug_ACU('[Agent世界书] 功能配置预加载遇到上下文变化，准备短暂重试。', {
+              phase: 'load_control',
+              attempt: attempt + 1,
+              retryDelayMs: retryDelays[attempt],
+              error: summary,
+            });
+            return { status: 'retry_scope' };
+          }
+          logWarn_ACU('[Agent世界书] 上下文切换中，功能配置预加载已中止，本次暂不运行 Agent。', {
+            phase: 'load_control',
+            attempts: attempt + 1,
+            error: summary,
+          });
+          return { status: 'done' };
+        }
+        logError_ACU('[Agent世界书] 功能配置加载失败，本次不运行 Agent。', {
+          phase: 'load_control', error: summary,
+        });
+        return { status: 'done' };
+      }
+    });
+
+    if (outcome.status === 'done') return;
+    await waitAgentWorldbookControlRetry_ACU(retryDelays[attempt]);
+    if (revision !== getAgentWorldbookRuntimeRevision_ACU()) return;
+  }
 }
 
 export async function writeAgentWorldbookStateToWorldbook_ACU(patch: {
@@ -822,7 +891,11 @@ export function writeAgentWorldbookControlToWorldbook_ACU(
 async function writeAgentWorldbookControlToWorldbookExclusive_ACU(
   controlPatch: Partial<AgentWorldbookControl_ACU>,
 ): Promise<AgentWorldbookControlWriteResult_ACU> {
+  const revision = getAgentWorldbookRuntimeRevision_ACU();
   const result = await writeAgentWorldbookStateToWorldbook_ACU({ control: controlPatch });
+  if (result.updated) {
+    setLoadedAgentWorldbookControl_ACU(result.control, revision, true);
+  }
   return {
     updated: result.updated,
     bookName: result.bookName,
@@ -855,7 +928,7 @@ async function resolveAgentWorldbookStateCleanupBookNames_ACU(explicitBookName: 
 }
 
 export async function deleteAgentWorldbookStateEntry_ACU(bookName?: string): Promise<number> {
-  const explicitBookName = String(bookName || '').trim();
+  const explicitBookName = typeof bookName === 'string' && bookName.trim() ? bookName : '';
   const scanBookNames = await resolveAgentWorldbookStateCleanupBookNames_ACU(explicitBookName);
   let deleted = 0;
   for (const targetBookName of scanBookNames) {

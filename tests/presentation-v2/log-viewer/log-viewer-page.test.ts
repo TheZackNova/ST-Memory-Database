@@ -126,6 +126,7 @@ describe('AdvancedToolsPage log panel', () => {
     expect(hint).not.toBeNull();
     expect(hint!.dataset.hintId).toBe('http-429');
     expect(hint!.open).toBe(false);
+    expect(hint!.querySelector('.acu-v2-advanced-tools-page__log-hint-code')?.textContent?.trim()).toBe('HTTP_429');
     expect(hint!.textContent).toContain('giới hạn tốc độ');
     expect(hint!.textContent).toContain('Cách xử lý');
     expect(hint!.querySelectorAll('.acu-v2-advanced-tools-page__log-hint-steps li').length).toBeGreaterThan(0);
@@ -210,12 +211,14 @@ describe('AdvancedToolsPage log panel', () => {
     expect(pageText).toContain('1 nhật ký mới phát sinh trong lúc tạm dừng');
     expect(document.querySelector('.acu-v2-advanced-tools-page__log-list')?.textContent || '').not.toContain('暂停期间新增');
 
-    findButton('Tạm dừng').click();
+    const resumeButton = findButton('Tiếp tục');
+    resumeButton.click();
     await waitForUi();
 
     pageText = getPage().textContent || '';
     expect(pageText).toContain('暂停期间新增');
     expect(pageText).toContain('Đang cập nhật theo thời gian thực');
+    expect(findButton('Tạm dừng')).toBeTruthy();
 
     mount.__resetAcuV2MountForTests();
   });
@@ -227,7 +230,7 @@ describe('AdvancedToolsPage log panel', () => {
     const { logAutoFillSkip_ACU } = await import('../../../src/shared/trigger-diagnostics');
     const disabledLogs = [];
     for (const tag of ['API主连接', 'API连接预设', 'API酒馆转发', 'API直连']) {
-      const log = createApiRequestLog_ACU(tag, '请求', { messages: [{ role: 'user', content: `完整提示词 ${tag}` }] });
+      const log = createApiRequestLog_ACU(tag, 'Yêu cầu', { messages: [{ role: 'user', content: `完整提示词 ${tag}` }] });
       log.write('回复', `完整回复 ${tag}`);
       disabledLogs.push(log);
     }
@@ -245,9 +248,8 @@ describe('AdvancedToolsPage log panel', () => {
       expect(defaultText).not.toContain(`完整回复 ${tag}`);
     }
     expect(defaultText).not.toContain('no_tables_due');
-    expect(defaultText).toContain('Công tắc yêu cầu API thu thập riêng');
-    expect(defaultText).toContain('Tắt thu thập không xóa nhật ký đã có');
-    expect(defaultText).toContain('không đại diện cho yêu cầu mạng cuối cùng');
+    expect(defaultText).toContain('Xem nhật ký chạy và lỗi, dưới mỗi lỗi có thể mở gợi ý xử lý. Các công tắc yêu cầu API, gỡ lỗi, cảnh báo điều khiển riêng, lỗi luôn được ghi; tắt công tắc không xóa nhật ký cũ, cần bấm xóa trống. Lưu ý nhật ký chứa đầy đủ prompt và phản hồi, hãy kiểm tra quyền riêng tư trước khi chia sẻ.');
+    expect(defaultText).toContain('Xem nhật ký chạy và lỗi, dưới mỗi lỗi có thể mở gợi ý xử lý. Các công tắc yêu cầu API, gỡ lỗi, cảnh báo điều khiển riêng, lỗi luôn được ghi; tắt công tắc không xóa nhật ký cũ, cần bấm xóa trống. Lưu ý nhật ký chứa đầy đủ prompt và phản hồi, hãy kiểm tra quyền riêng tư trước khi chia sẻ.');
     expect(defaultText).toContain('kiểm tra quyền riêng tư');
     expect(logBuffer.isDebugLogEnabled()).toBe(false);
     expect(logBuffer.isApiLogEnabled()).toBe(false);
@@ -265,7 +267,7 @@ describe('AdvancedToolsPage log panel', () => {
 
     logBuffer.pushLog('debug', ['[ACU]', '[调试] Debug 已采集']);
     logAutoFillSkip_ACU('no_tables_due');
-    createApiRequestLog_ACU('API直连', '请求', { messages: [{ content: '只开 Debug 不采集 API' }] });
+    createApiRequestLog_ACU('API直连', 'Yêu cầu', { messages: [{ content: '只开 Debug 不采集 API' }] });
     await waitForUi(30);
     expect(logBuffer.getAllLogs()).toHaveLength(2);
     expect(getPage().textContent || '').toContain('no_tables_due');
@@ -296,7 +298,7 @@ describe('AdvancedToolsPage log panel', () => {
     for (const tag of ['API主连接', 'API连接预设', 'API酒馆转发', 'API直连']) {
       const request = { messages: [{ role: 'user', content: prompt }], api_key: 'log-secret', path: literalPath,
         body: JSON.stringify({ messages: [{ role: 'system', content: '嵌套首行\n嵌套次行' }] }) };
-      const log = createApiRequestLog_ACU(tag, '请求', request);
+      const log = createApiRequestLog_ACU(tag, 'Yêu cầu', request);
       log.write('回复', JSON.stringify({ choices: [{ message: { content: '回复首行\n回复次行 log-secret' } }] }));
       expect(request.messages[0].content).toBe(prompt);
       activeLogs.push(log);
@@ -350,7 +352,7 @@ describe('AdvancedToolsPage log panel', () => {
     apiToggle!.click();
     await waitForUi();
     activeLogs[0].write('回复', '关闭后不再采集');
-    createApiRequestLog_ACU('API直连', '请求', { messages: [{ content: '关闭后请求' }] });
+    createApiRequestLog_ACU('API直连', 'Yêu cầu', { messages: [{ content: '关闭后请求' }] });
     expect(logBuffer.getAllLogs()).toHaveLength(count);
     expect(logBuffer.isDebugLogEnabled()).toBe(true);
     expect(logBuffer.isApiLogEnabled()).toBe(false);
@@ -371,7 +373,7 @@ describe('AdvancedToolsPage log panel', () => {
     expect(reloadedLogBuffer.isApiLogEnabled()).toBe(true);
     expect(reloadedLogBuffer.isDebugLogEnabled()).toBe(false);
     const reloadedApi = await import('../../../src/shared/api-request-log');
-    reloadedApi.createApiRequestLog_ACU('API直连', '请求', { messages: [{ content: '重载后 API 请求' }] });
+    reloadedApi.createApiRequestLog_ACU('API直连', 'Yêu cầu', { messages: [{ content: '重载后 API 请求' }] });
     expect(reloadedLogBuffer.getAllLogs()[0].level).toBe('api');
     const reloadedMount = await import('../../../src/presentation-v2/bootstrap/mount');
     await reloadedMount.openAcuV2App();
@@ -407,9 +409,149 @@ describe('AdvancedToolsPage log panel', () => {
     findButton('Xóa').click();
     await waitForUi();
     const text = getPage().textContent || '';
-    expect(text).not.toContain('日志缓冲区已清空');
+    expect(text).not.toContain('Đã xóa trống bộ đệm nhật ký.');
     expect(text).toContain('Không có nhật ký phù hợp');
 
     mount.__resetAcuV2MountForTests();
+  });
+});
+
+
+// 直接挂载 composable，避免容量用例为数千条日志创建 DOM；缓冲区与响应式状态保持真实。
+async function mountLogViewerFlow() {
+  vi.resetModules();
+  const vue = await import('vue');
+  const { createPinia } = await import('pinia');
+  const logBuffer = await import('../../../src/shared/log-buffer');
+  logBuffer._resetForTesting();
+  const hostEnv = await import('../../../src/presentation-v2/bootstrap/host-env');
+  const frames = new Map<number, FrameRequestCallback>();
+  let frameId = 0;
+  vi.spyOn(hostEnv, 'acuRequestAnimationFrame').mockImplementation(callback => {
+    frames.set(++frameId, callback);
+    return frameId;
+  });
+  vi.spyOn(hostEnv, 'acuCancelAnimationFrame').mockImplementation(id => { frames.delete(id); });
+  const { useLogViewer } = await import('../../../src/presentation-v2/composables/useLogViewer');
+  let viewer!: ReturnType<typeof useLogViewer>;
+  const container = document.createElement('div');
+  const app = vue.createApp(vue.defineComponent({
+    setup() { viewer = useLogViewer(); return () => vue.h('div'); },
+  }));
+  app.use(createPinia());
+  app.mount(container);
+  return { viewer, app, logBuffer, frames };
+}
+
+describe('暂停日志的有界计数与生命周期', () => {
+  it('4000 条输入仅累计有界计数，冻结视图不追加对象，恢复只读最新缓冲区', async () => {
+    const { viewer, app, logBuffer, frames } = await mountLogViewerFlow();
+    try {
+      logBuffer.pushLog('error', ['暂停前']);
+      viewer.refresh();
+      viewer.setPaused(true);
+      const frozenLogs = viewer.logs.value;
+      for (let i = 0; i < 4000; i++) logBuffer.pushLog('error', [`暂停日志 ${i}`]);
+      expect(logBuffer.getLogCount()).toBe(2000);
+      expect(viewer.pendingCount.value).toBe(2000);
+      expect(viewer.logs.value).toBe(frozenLogs);
+      expect(frozenLogs).toHaveLength(1);
+      expect(frames.size).toBe(0);
+      viewer.setPaused(false);
+      expect(viewer.pendingCount.value).toBe(0);
+      expect(viewer.logs.value).toEqual(logBuffer.getAllLogs());
+      expect(viewer.logs.value[0].message).toBe('暂停日志 2000');
+      expect(viewer.logs.value.at(-1)!.message).toBe('暂停日志 3999');
+    } finally { app.unmount(); logBuffer._resetForTesting(); }
+  });
+
+  it('字符预算淘汰同步限制待显示数量，清空后可继续暂停计数', async () => {
+    const { viewer, app, logBuffer } = await mountLogViewerFlow();
+    try {
+      viewer.setPaused(true);
+      const largeBody = 'x'.repeat(Math.floor(logBuffer.MAX_BUFFER_CHARACTERS_ACU / 2) + 1);
+      for (let i = 0; i < 4; i++) logBuffer.pushLog('error', [largeBody]);
+      expect(logBuffer.getLogCount()).toBe(1);
+      expect(viewer.pendingCount.value).toBe(1);
+      expect(viewer.logs.value).toEqual([]);
+      viewer.clearAll();
+      expect(logBuffer.getLogCount()).toBe(0);
+      expect(viewer.pendingCount.value).toBe(0);
+      expect(viewer.paused.value).toBe(true);
+      logBuffer.pushLog('error', ['清空后']);
+      expect(viewer.pendingCount.value).toBe(1);
+      viewer.setPaused(false);
+      expect(viewer.logs.value.map(entry => entry.message)).toEqual(['清空后']);
+      expect(viewer.pendingCount.value).toBe(0);
+    } finally { app.unmount(); logBuffer._resetForTesting(); }
+  });
+
+  it('暂停取消排队刷新，卸载释放订阅、视图与待显示计数', async () => {
+    const { viewer, app, logBuffer, frames } = await mountLogViewerFlow();
+    try {
+      expect(logBuffer.getSubscriberCount()).toBe(1);
+      logBuffer.pushLog('error', ['排队中']);
+      expect(frames.size).toBe(1);
+      viewer.setPaused(true);
+      expect(frames.size).toBe(0);
+      expect(viewer.logs.value).toEqual([]);
+      logBuffer.pushLog('error', ['暂停中']);
+      expect(viewer.pendingCount.value).toBe(1);
+      viewer.setPaused(false);
+      expect(viewer.logs.value).toHaveLength(2);
+      logBuffer.pushLog('error', ['卸载前排队']);
+      expect(frames.size).toBe(1);
+    } finally { app.unmount(); }
+    expect(logBuffer.getSubscriberCount()).toBe(0);
+    expect(frames.size).toBe(0);
+    expect(viewer.logs.value).toEqual([]);
+    expect(viewer.pendingCount.value).toBe(0);
+    logBuffer.pushLog('error', ['卸载后']);
+    expect(viewer.logs.value).toEqual([]);
+    expect(viewer.pendingCount.value).toBe(0);
+    logBuffer._resetForTesting();
+  });
+
+  it('关键词搜索同时匹配 tag 与错误码 hint.code，且导出 JSON 附带 hintCode 与 httpStatus', async () => {
+    const { viewer, app, logBuffer } = await mountLogViewerFlow();
+    let exportedBlob: Blob | null = null;
+    vi.stubGlobal('URL', {
+      createObjectURL: vi.fn((blob: Blob) => {
+        exportedBlob = blob;
+        return 'blob:acu-log-export';
+      }),
+      revokeObjectURL: vi.fn(),
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+
+    try {
+      logBuffer.pushLog('error', ['[ACU]', '[正文优化] API请求失败: 429 rate limit']);
+      logBuffer.pushLog('error', ['[ACU]', '[自定义模块] Access to fetch has been blocked by CORS policy']);
+      viewer.refresh();
+
+      // 按 hint.code 搜索
+      viewer.keyword.value = 'HTTP_429';
+      expect(viewer.visibleLogs.value).toHaveLength(1);
+      expect(viewer.visibleLogs.value[0].message).toContain('429');
+
+      // 按 tag 搜索
+      viewer.keyword.value = '自定义模块';
+      expect(viewer.visibleLogs.value).toHaveLength(1);
+      expect(viewer.visibleLogs.value[0].tag).toBe('自定义模块');
+
+      // 导出附带 hintCode 与 httpStatus
+      viewer.keyword.value = '';
+      viewer.exportFiltered();
+      expect(exportedBlob).not.toBeNull();
+      const exportedJson = JSON.parse(await exportedBlob!.text());
+      expect(exportedJson).toEqual([
+        expect.objectContaining({ tag: '正文优化', hintCode: 'HTTP_429', httpStatus: 429 }),
+        expect.objectContaining({ tag: '自定义模块', hintCode: 'NETWORK_CORS' }),
+      ]);
+      expect('httpStatus' in exportedJson[1]).toBe(false);
+    } finally {
+      app.unmount();
+      logBuffer._resetForTesting();
+    }
   });
 });

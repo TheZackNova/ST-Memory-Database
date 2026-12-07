@@ -17,11 +17,15 @@
  */
 import { onBeforeUnmount, ref, type Ref } from 'vue';
 import { SillyTavern_API_ACU } from '../../shared/host-api';
-import { subscribeChatRuntimeReloaded_ACU } from '../../shared/chat-runtime-reload-signal';
+import {
+  subscribeChatMutationReloaded_ACU,
+  subscribeChatRuntimeReloaded_ACU,
+} from '../../shared/chat-runtime-reload-signal';
 import { logDebug_ACU, logWarn_ACU } from '../../shared/utils';
 import { useApiPresetStore } from '../stores/api-preset-store';
 import { usePlotPresetStore } from '../stores/plot-preset-store';
 import { useImportFlowStore } from '../stores/import-flow-store';
+import { useFormFillModeStore } from '../stores/form-fill-mode-store';
 
 /** 模块级响应式计数器，每次 CHAT_CHANGED 延迟刷新完成后 +1。 */
 const chatChangedTick = ref(0);
@@ -83,6 +87,7 @@ export function useChatChangedListener(): void {
       usePlotPresetStore().refreshFromSettings();
       useApiPresetStore().refreshFromSettings();
       useImportFlowStore().refreshFromSettings();
+      useFormFillModeStore().refresh();
     } catch (e) {
       logWarn_ACU('[ACU-V2] CHAT_CHANGED 刷新 store 异常', e);
     }
@@ -105,7 +110,16 @@ export function useChatChangedListener(): void {
     runChatChangedRefresh();
   }
 
+  function onChatMutationReloaded(): void {
+    if (mutationTimer) {
+      clearTimeout(mutationTimer);
+      mutationTimer = null;
+    }
+    chatMutationTick.value++;
+  }
+
   const unsubscribeReloaded = subscribeChatRuntimeReloaded_ACU(onChatRuntimeReloaded);
+  const unsubscribeMutationReloaded = subscribeChatMutationReloaded_ACU(onChatMutationReloaded);
   eventSource.on(eventTypes.CHAT_CHANGED, onChatChanged);
   for (const eventName of mutationEventNames) eventSource.on(eventName, onChatMutated);
 
@@ -113,6 +127,7 @@ export function useChatChangedListener(): void {
     if (pendingTimer) clearTimeout(pendingTimer);
     if (mutationTimer) clearTimeout(mutationTimer);
     unsubscribeReloaded();
+    unsubscribeMutationReloaded();
     try {
       eventSource.removeListener(eventTypes.CHAT_CHANGED, onChatChanged);
       for (const eventName of mutationEventNames) eventSource.removeListener(eventName, onChatMutated);

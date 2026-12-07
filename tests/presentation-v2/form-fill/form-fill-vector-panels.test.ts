@@ -456,7 +456,7 @@ describe('VectorIndexPage', () => {
 
     deleteButton!.click();
     const layer = await flushDialog();
-    expect(layer.textContent || '').toContain('Xóa chỉ mục giao hỏa của cuộc trò chuyện hiện tại');
+    expect(layer.textContent || '').toContain('xóa chỉ mục giao hỏa của cuộc trò chuyện hiện tại');
     const confirmButton = Array.from(layer.querySelectorAll<HTMLButtonElement>('button'))
       .find(button => button.textContent?.includes('Xóa chỉ mục'));
     expect(confirmButton).not.toBeUndefined();

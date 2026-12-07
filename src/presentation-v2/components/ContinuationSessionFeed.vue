@@ -1,7 +1,7 @@
 <template>
   <div ref="feedElement" class="acu-v2-session-feed">
     <p v-if="!entries.length" class="acu-v2-session-feed__empty">
-      Chưa có bản ghi chạy. Sau khi gửi một chỉ dẫn, quá trình suy nghĩ, giao việc, thao tác dàn ý và bàn giao của Agent chính sẽ hiển thị theo thời gian thực ở đây.
+      Chưa có bản ghi chạy nào. Sau khi gửi chỉ thị, việc giao việc, sửa dàn ý và quá trình thực thi của Agent chính sẽ hiện trực tiếp ở đây.
     </p>
     <button v-if="hiddenCount > 0" type="button" class="acu-v2-session-feed__fold" @click="expandOlder">
       Đã thu gọn {{ hiddenCount }} tin cũ hơn · bấm để mở thêm {{ nextExpandCount }} tin cũ hơn

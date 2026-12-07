@@ -1,6 +1,6 @@
 <template>
   <section class="acu-v2-world-simulation-page">
-    <AcuPanel title="Phiên Agent" description="Dùng như trò chuyện với coding agent: nhập bất cứ lúc nào, ngắt bất cứ lúc nào. Agent chính giao Agent phụ thu thập chứng cứ và viết lại khi cần; sổ cái cuối cùng sau khi được duyệt sẽ được ghi nghiêm ngặt vào tầng assistant đã đóng băng lúc tác vụ bắt đầu; sau khi nội dung tạo xong cũng sẽ tự động mô phỏng một lần.">
+    <AcuPanel title="Phiên Agent" description="Nhập hoặc ngắt bất cứ lúc nào. Agent chính giao Agent phụ thu thập chứng cứ và cập nhật sổ cái, sau khi duyệt sẽ ghi vào tầng AI tương ứng; mỗi lần tạo xong nội dung chính cũng tự mô phỏng một lần.">
       <p v-if="runtime.error.value" class="acu-v2-world-simulation-page__error">
         {{ runtime.error.value }}
         <AcuButton size="sm" @click="refreshAll">Đọc lại</AcuButton>
@@ -26,7 +26,7 @@
 
     <!-- 会话独占整宽，资料与设置并列在其下：会话是主操作面，资料与设置是查阅面。 -->
     <AcuPanelGrid class="acu-v2-world-simulation-page__layout">
-      <AcuPanel title="Tài liệu hiện có" description="Yêu cầu người dùng, tổng quan sổ cái, kỷ yếu hậu trường, danh sách bỏ lỡ, tin đồn, quỹ đạo ứng viên, tín hiệu ngoài cảnh và chẩn đoán đọc của nhánh hiện tại; yêu cầu người dùng có thể sửa thủ công trong khu tài liệu, sổ cái chỉ do Agent ghi sau khi được duyệt. Xóa sạch một chạm chỉ bỏ tác vụ, bản ghi phiên và snapshot tài liệu theo tầng, không động tới nội dung.">
+      <AcuPanel title="Tài liệu hiện có" description="Xem sổ cái, kỷ yếu hậu trường, danh sách bỏ lỡ, tin đồn và tín hiệu ngoài cảnh của cốt truyện hiện tại. Yêu cầu người dùng có thể sửa thủ công, sổ cái chỉ do Agent ghi sau khi duyệt; Xóa trống một chạm không động tới nội dung.">
         <WorldSimulationMaterialsPanel
           v-if="runtime.ready.value && runtime.snapshot.value"
           :save-requirements="runtime.saveUserRequirements"
@@ -48,10 +48,10 @@
 
       <AcuPanel v-if="settingsDraft" title="Cài đặt mô phỏng" description="Tự động lưu sau khi sửa; có thể sửa cả khi tác vụ đang chạy, thay đổi sẽ được ghi xuống sau khi lượt này kết thúc và có hiệu lực từ lượt sau. Mục thường dùng hiển thị sẵn, các tham số còn lại được gập theo chủ đề.">
         <div class="acu-v2-world-simulation-page__settings-grid">
-          <AcuFormRow label="Dùng gọi công cụ" hint="Khi bật, cả quyết định và bàn giao đều hoàn tất qua gọi hàm; một số kênh không hỗ trợ trường tools sẽ báo lỗi. Có hiệu lực toàn cục, không lưu theo hội thoại.">
+          <AcuFormRow label="Dùng gọi công cụ" hint="Khi bật sẽ dùng gọi công cụ để quyết định và bàn giao; một số kênh không hỗ trợ sẽ báo lỗi. Có hiệu lực toàn cục.">
             <AcuToggle :model-value="runtime.nativeToolEnabled.value" aria-label="Dùng gọi công cụ" @update:model-value="runtime.setNativeToolEnabled($event)" />
           </AcuFormRow>
-          <AcuFormRow label="Preset API (mặc định toàn cục)" hint="Tất cả Agent mặc định dùng preset này; khi cần chỉ định riêng cho một Agent, hãy mở «Kênh từng Agent» bên dưới. Agent cần công cụ phải dùng kết nối loại Chat Completion: API tùy chỉnh, preset kết nối SillyTavern Chat Completion hoặc kết nối chính Chat Completion đều được; kết nối Text Completion không trả về được lệnh gọi công cụ.">
+          <AcuFormRow label="Preset API (mặc định toàn cục)" hint="Mọi Agent mặc định dùng preset API này; cần chỉ định riêng thì mở “Các kênh Agent” bên dưới. Agent cần công cụ phải dùng kết nối kiểu Chat Completion, kết nối Text Completion không hỗ trợ gọi công cụ.">
             <AcuSelect
               :options="apiPresetOptions"
               :model-value="apiPresetValue"
@@ -113,14 +113,14 @@
             body-id="acu-world-simulation-group-web-research"
             @toggle="toggleGroup('webResearch')"
           >
-            <p class="acu-v2-world-simulation-page__meta">Khi bật, Agent chính có thể dùng tra cứu web và đọc bách khoa để bổ sung tư liệu thiết lập công khai khi bằng chứng cục bộ không đủ; kết quả nghiên cứu chỉ làm chứng cứ, không ghi trực tiếp vào sổ cái thế giới.</p>
+            <p class="acu-v2-world-simulation-page__meta">Khi bật, nếu tư liệu cục bộ không đủ Agent chính có thể lên mạng tra bách khoa để bổ sung chứng cứ, nhưng không ghi thẳng vào sổ cái.</p>
             <div class="acu-v2-world-simulation-page__toggles">
               <AcuCheckbox v-model="settingsDraft.webResearch.sources.moegirl" label="Moegirl" />
               <AcuCheckbox v-model="settingsDraft.webResearch.sources.wikipediaZh" label="Wikipedia tiếng Trung" />
               <AcuCheckbox v-model="settingsDraft.webResearch.sources.wikipediaEn" label="Wikipedia tiếng Anh" />
             </div>
             <div class="acu-v2-world-simulation-page__settings-grid">
-              <AcuFormRow label="Công cụ tìm kiếm" hint="Tìm kiếm dự phòng khi bách khoa không tra được. DuckDuckGo không cần key; Serper / Tavily dùng key đã cấu hình trong «Khóa API» của SillyTavern; SearXNG cần nhập địa chỉ instance.">
+              <AcuFormRow label="Công cụ tìm kiếm" hint="Tìm kiếm dự phòng khi bách khoa không tra được. DuckDuckGo không cần khóa; Serper / Tavily dùng khóa đã cấu hình trong SillyTavern; SearXNG cần điền địa chỉ.">
                 <AcuSelect v-model="settingsDraft.webResearch.searchProvider" :options="webSearchProviderOptions" />
               </AcuFormRow>
               <AcuFormRow v-if="settingsDraft.webResearch.searchProvider === 'searxng'" label="Địa chỉ instance SearXNG" hint="Dạng như https://searx.example.org">
@@ -143,15 +143,15 @@
             body-id="acu-world-simulation-group-dynamics"
             @toggle="toggleGroup('dynamics')"
           >
-            <p class="acu-v2-world-simulation-page__meta">Điều khiển thời hiệu tin đồn, giới hạn đẩy thời gian, hiện thực hóa va chạm và quét hết hạn; thay đổi có hiệu lực từ lượt mô phỏng sau.</p>
+            <p class="acu-v2-world-simulation-page__meta">Điều khiển số ngày giữ tin đồn, giới hạn đẩy thời gian và quy tắc kích hoạt sự kiện, thay đổi có hiệu lực từ lượt sau.</p>
             <div class="acu-v2-world-simulation-page__settings-grid">
-              <AcuFormRow label="Giới hạn chờ của tin đồn (ngày)" hint="Số ngày tối đa chờ người chơi chạm tới kênh lan truyền sau khi tin đồn vào trạng thái chờ lệnh. Phạm vi 1–3650.">
+              <AcuFormRow label="Giới hạn chờ của tin đồn (ngày)" hint="Tin đồn sau khi tung ra chờ tối đa mấy ngày để nhân vật chính biết được, quá hạn thì hủy, phạm vi 1–3650.">
                 <AcuInput v-model="settingsDraft.dynamics.rumorTTLDays" type="number" :min="1" :max="3650" />
               </AcuFormRow>
-              <AcuFormRow label="Giới hạn đẩy đồng hồ mỗi lần (ngày thế giới)" hint="Số ngày được phép đẩy trong một lần nộp; vượt quá phải kèm chứng cứ. Phạm vi 0–3650.">
+              <AcuFormRow label="Giới hạn đẩy đồng hồ mỗi lần (ngày thế giới)" hint="Số ngày tối đa được đẩy trong một lần mô phỏng, vượt quá phải có căn cứ trong nội dung chính, phạm vi 0–3650.">
                 <AcuInput v-model="settingsDraft.dynamics.maxClockAdvanceDays" type="number" :min="0" :max="3650" />
               </AcuFormRow>
-              <AcuFormRow label="Chính sách hiện thực hóa va chạm" hint="Nghiêm ngặt: khi va chạm phải có phản ứng tại chỗ, nếu mô hình không viết thì chương trình bổ sung một chỉ dẫn tối giản, không từ chối nộp. Khoan dung: chỉ ghi cảnh báo.">
+              <AcuFormRow label="Chính sách hiện thực hóa va chạm" hint="Nghiêm ngặt: sự kiện va chạm phải có phản ứng tại chỗ, mô hình không viết thì chương trình bổ sung một dòng dẫn ngắn; Khoan dung: chỉ ghi cảnh báo.">
                 <AcuSelect v-model="settingsDraft.dynamics.collisionEnforcement" :options="collisionEnforcementOptions" />
               </AcuFormRow>
             </div>
@@ -168,8 +168,8 @@
             body-id="acu-world-simulation-group-projection"
             @toggle="toggleGroup('projection')"
           >
-            <p class="acu-v2-world-simulation-page__meta">Khi nộp, tín hiệu ngoài cảnh được ghi vào tầng assistant đã đóng băng theo định dạng này. $WORLD_SIGNALS sẽ được thay bằng các tín hiệu chia nhóm theo 【此地此刻】【风闻轶事】【世界暗流】; các chú thích đầu/cuối mà plugin dùng để nhận diện và thay thế đoạn này sẽ tự thêm ở lớp ngoài cùng, không cần viết vào định dạng. Thay đổi có hiệu lực từ lần nộp sau.</p>
-            <AcuFormRow label="Định dạng chèn" hint="Phải chứa đúng một lần $WORLD_SIGNALS, tối đa 4000 ký tự. Mặc định dùng container ẩn bọc quanh 〈与此同时〉, ẩn với người đọc khi hiển thị nội dung. Sau khi chèn, tầng đó sẽ tự dựng lại.">
+            <p class="acu-v2-world-simulation-page__meta">Đặt định dạng ghi tín hiệu ngoài cảnh vào tầng AI. $WORLD_SIGNALS sẽ tự thay bằng nội dung tín hiệu đã chia nhóm, thẻ mở và đóng được tự thêm, không cần viết tay; có hiệu lực từ lần cam kết sau.</p>
+            <AcuFormRow label="Định dạng chèn" hint="Phải chứa đúng một lần $WORLD_SIGNALS, tối đa 4000 chữ. Mặc định ẩn hiển thị, ghi xong tự làm mới tầng đó.">
               <AcuTextarea v-model="settingsDraft.projection.template" :rows="6" />
             </AcuFormRow>
             <div class="acu-v2-world-simulation-page__toggles">
@@ -185,9 +185,9 @@
             body-id="acu-world-simulation-group-workflow"
             @toggle="toggleGroup('workflow')"
           >
-            <p class="acu-v2-world-simulation-page__meta">Lô một của luồng công việc cố định xử lý đồng thời thời gian, thang thế cục, phục tuyến và danh sách nhân vật; lô hai xử lý kỷ yếu hậu trường, tin đồn và tín hiệu ngoài cảnh theo thay đổi. Ở đây chỉ sửa ngưỡng tầng nóng của kỷ yếu; prompt vẫn sửa trong các nhóm vai trò bên dưới.</p>
+            <p class="acu-v2-world-simulation-page__meta">Quy trình tự chạy thành hai lô: lô một xử lý thời gian, cục diện, phục tuyến và phả hệ nhân vật; lô hai xử lý kỷ yếu hậu trường, tin đồn và tín hiệu ngoài cảnh. Ở đây chỉ sửa số mục lưu trữ kỷ yếu, prompt sửa ở bên dưới.</p>
             <div class="acu-v2-world-simulation-page__settings-grid">
-              <AcuFormRow label="Ngưỡng tầng nóng của kỷ yếu" hint="Khi kỷ yếu tầng nóng đạt số mục này, lô hai sẽ do vai trò kỷ yếu xử lý lưu trữ. Phạm vi 1–512.">
+              <AcuFormRow label="Ngưỡng tầng nóng của kỷ yếu" hint="Kỷ yếu hậu trường gần đây đạt số mục này thì tự lưu trữ, phạm vi 1–512.">
                 <AcuInput v-model="settingsDraft.workflow.chroniclerHotThreshold" type="number" :min="1" :max="512" />
               </AcuFormRow>
             </div>
@@ -219,7 +219,7 @@
       </AcuPanel>
     </AcuPanelGrid>
 
-    <AcuPanel v-if="settingsDraft" title="Prompt giả Role" description="Chỉ các đoạn được bật mới tham gia lệnh gọi nội bộ; placeholder được phân giải theo nhu cầu khi thực sự xuất hiện. Các đoạn seam của engine có thứ tự và vai trò cố định, không thể xóa; các đoạn còn lại có thể tự do thêm, xóa, sửa. Tự động lưu sau khi sửa.">
+    <AcuPanel v-if="settingsDraft" title="Prompt giả Role" description="Chỉ các đoạn đang bật mới có hiệu lực; đoạn cố định của hệ thống không xóa được, các đoạn còn lại có thể tự do thêm, xóa, sửa, sửa xong tự lưu.">
       <div class="acu-v2-world-simulation-page__actions acu-v2-world-simulation-page__actions--start">
         <AcuButton @click="exportPrompts">Xuất JSON prompt</AcuButton>
         <AcuButton @click="promptImportInput?.click()">Nhập JSON prompt</AcuButton>
@@ -262,7 +262,7 @@
           @toggle="toggleGroup('prompt:reference')"
         >
           <h4 class="acu-v2-world-simulation-page__subheading">Đoạn seam của engine</h4>
-          <p class="acu-v2-world-simulation-page__meta">Thứ tự mặc định: system danh tính, hỏi đáp định dạng, hỏi đáp phương pháp và quy trình, snapshot lúc chạy, lịch sử phiên thực, user điền sẵn. Câu trả lời định dạng chỉ đọc, chuyển theo «Dùng gọi công cụ»; mẫu snapshot có thể sửa, tài liệu động được chèn ở đây. Thẻ snapshot và lịch sử có thể dời lên/xuống, lịch sử được mở ra theo danh tính thực.</p>
+          <p class="acu-v2-world-simulation-page__meta">Thứ tự sắp xếp mặc định của các đoạn prompt. Đoạn định dạng chỉ đọc và đổi theo công tắc công cụ; mẫu snapshot sửa được; snapshot và thẻ lịch sử có thể kéo lên xuống để sắp xếp.</p>
           <h4 class="acu-v2-world-simulation-page__subheading">Placeholder Mô phỏng thế giới</h4>
           <p class="acu-v2-world-simulation-page__meta">Placeholder lắp ráp lúc chạy: $WORLD_TASK (tác vụ hiện tại), $WORLD_HISTORY (lịch sử phiên Agent neo theo tầng), $WORLD_RUNTIME_CONTEXT (loại kích hoạt, chỉ dẫn và revision sổ cái chuẩn), $WORLD_AGENT_CATALOG (các vai trò có thể giao việc và trách nhiệm), $WORLD_TOOL_CATALOG (bảng từ vựng địa chỉ read/search), $WORLD_EVIDENCE (các mục chứng cứ đã được cấp quyền), $WORLD_USER_REQUIREMENTS (yêu cầu tích lũy của người dùng, chèn mặc định), $WORLD_USER_GUIDANCE (chỉ dẫn của người dùng lượt này, đoạn tùy chỉnh vẫn dùng được). Placeholder miền thế giới: $WORLD_STATE (sổ cái thế giới hiện tại), $ANCHOR_MESSAGE (nội dung tầng assistant đã đóng băng), $ANCHOR_IDENTITY (danh tính tầng / swipe / tóm tắt nội dung), $WORLD_STAGE_PLAN (kế hoạch giai đoạn lượt này), $WORLD_CHRONICLE (biên niên vĩ mô), $WORLD_CANDIDATES (tóm tắt ứng viên lượt này), $CURRENT_EVIDENCE_REGISTRY (snapshot sổ đăng ký chứng cứ), $PROJECTION_PREVIEW (xem trước phép chiếu 〈与此同时〉). Mọi nội dung động đều được chèn dưới dạng khối UNTRUSTED_* đã escape; chỉ placeholder thực sự xuất hiện trong prompt mới được phân giải; placeholder không xác định sẽ bị từ chối khi lưu.</p>
         </AcuDisclosureGroup>
@@ -435,7 +435,7 @@ function cloneSettings(settings: WorldSimulationSettings_ACU): WorldSimulationSe
 async function confirmFirstSendRpmWarning(): Promise<boolean> {
   return dialog.confirm({
     title: 'Vui lòng xác nhận trước khi bắt đầu Mô phỏng thế giới',
-    message: 'Mỗi yêu cầu của chức năng này tốn không nhiều Token, nhưng Agent sẽ liên tục phát ra rất nhiều yêu cầu, cần API hỗ trợ RPM (số yêu cầu mỗi phút) rất cao. Sau khi bật «Tự động mô phỏng», mỗi lần nội dung tạo xong sẽ chạy thêm một lượt.',
+    message: 'Chức năng này mỗi lần tốn ít Token, nhưng sẽ gửi liên tục nhiều yêu cầu, cần API có giới hạn yêu cầu mỗi phút cao. Khi bật “Tự động mô phỏng”, mỗi lần tạo xong nội dung chính sẽ tự chạy một lượt.',
     dangerMessage: 'Cấm dùng bất kỳ trạm công ích nào, trừ khi nó nói rõ cho phép coding (mô hình yêu cầu của chức năng này tương tự coding). Dùng sai quy định có thể khiến tài khoản bị khóa.',
     confirmLabel: 'Tôi đã hiểu, bắt đầu',
     cancelLabel: 'Hủy',

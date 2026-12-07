@@ -34,6 +34,7 @@ const serviceMock = vi.hoisted(() => ({
   saveTableLocksForSheet_ACU: vi.fn(),
   setSpecialIndexLockEnabled_ACU: vi.fn(),
   getCurrentWorldbookConfig_ACU: vi.fn(() => ({ summaryVectorIndexModeEnabled: false })),
+  isVectorPipelineEnabledForCurrentChat_ACU: vi.fn(() => false),
 
   saveIndependentTableToChatHistory_ACU: vi.fn(async () => undefined),
   replayData: null as Record<string, any> | null,
@@ -144,6 +145,9 @@ vi.mock('../../../src/service/runtime/helpers-remaining', () => ({
 }));
 vi.mock('../../../src/service/settings/settings-readers', () => ({
   getCurrentWorldbookConfig_ACU: serviceMock.getCurrentWorldbookConfig_ACU,
+}));
+vi.mock('../../../src/service/fill-mode/fill-mode-gate', () => ({
+  isVectorPipelineEnabledForCurrentChat_ACU: serviceMock.isVectorPipelineEnabledForCurrentChat_ACU,
 }));
 vi.mock('../../../src/service/table/table-service', () => ({
   saveIndependentTableToChatHistory_ACU: serviceMock.saveIndependentTableToChatHistory_ACU,
@@ -631,7 +635,7 @@ describe('useVisualizerSave', () => {
     expect(serviceMock.commitCurrentFloorTemplateChanges_ACU).not.toHaveBeenCalled();
     expect(serviceMock.commitCurrentFloorTemplateScopeOnly_ACU).not.toHaveBeenCalled();
     expect(toastMock.error).toHaveBeenCalledWith(
-      expect.stringContaining('Lưu mẫu bị chặn bởi kiểm tra trước hạ cấp'),
+      expect.stringContaining('Lưu mẫu bị chặn bởi kiểm tra giảm cấp'),
       expect.any(Object),
     );
   });
@@ -679,7 +683,7 @@ describe('useVisualizerSave', () => {
 
     expect(saved).toBe(true);
     expect(serviceMock.commitCurrentFloorTemplateScopeOnly_ACU).toHaveBeenCalledTimes(1);
-    expect(toastMock.warning).toHaveBeenCalled();
+    expect(toastMock.error).toHaveBeenCalled();
     expect(serviceMock.purgeSheetKeysFromChatHistoryHard_ACU).toHaveBeenCalledWith(['sheet_delete']);
   });
 
@@ -857,7 +861,7 @@ describe('useVisualizerSave', () => {
 
     expect(saved).toBe(false);
     expect(serviceMock.commitCurrentFloorTemplateChanges_ACU).not.toHaveBeenCalled();
-    expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('migration hoặc rebase action'), { muteable: false });
+    expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('thao tác di chuyển hoặc dựng lại nền'), { muteable: false });
   });
 
   it('schema migration preflight 阻断时不创建 checkpoint 或推进模板状态', async () => {
@@ -884,7 +888,7 @@ describe('useVisualizerSave', () => {
       baselineData: store.templateBaseData,
       candidateData: expect.objectContaining({ sheet_test_vz2: expect.any(Object) }),
     }));
-    expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('schema migration preflight'), { muteable: false });
+    expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('kiểm tra trước di chuyển cấu trúc bảng'), { muteable: false });
     expect(serviceMock.commitCurrentFloorTemplateChanges_ACU).not.toHaveBeenCalled();
     expect(serviceMock.applyTemplateScopeForCurrentChat_ACU).not.toHaveBeenCalled();
     expect(runtimeMock._set_currentJsonTableData_ACU).not.toHaveBeenCalled();
@@ -1077,7 +1081,7 @@ describe('useVisualizerSave', () => {
     expect(saved).toBe(false);
     expect(serviceMock.preflightSchemaMigrations_ACU).toHaveBeenCalledTimes(1);
     expect(serviceMock.commitCurrentFloorTemplateChanges_ACU).not.toHaveBeenCalled();
-    expect(toastMock.warning).toHaveBeenCalledWith('Cấu trúc mẫu đã thay đổi trong lúc chọn schema migration; vui lòng lưu lại.', { muteable: false });
+    expect(toastMock.warning).toHaveBeenCalledWith('Cấu trúc mẫu đã thay đổi trong lúc chọn di chuyển cấu trúc bảng; vui lòng lưu lại.', { muteable: false });
   });
 
   it('schema migration 选择器返回未知 ID 时 fail-closed 且不提交', async () => {
@@ -1104,7 +1108,7 @@ describe('useVisualizerSave', () => {
     expect(serviceMock.commitCurrentFloorTemplateChanges_ACU).not.toHaveBeenCalled();
     expect(serviceMock.applyTemplateScopeForCurrentChat_ACU).not.toHaveBeenCalled();
     expect(runtimeMock._set_currentJsonTableData_ACU).not.toHaveBeenCalled();
-    expect(toastMock.error).toHaveBeenCalledWith('schema migration trả về lựa chọn không hợp lệ: sheet_test_vz2.', { muteable: false });
+    expect(toastMock.error).toHaveBeenCalledWith('Di chuyển cấu trúc bảng trả về lựa chọn không hợp lệ: sheet_test_vz2.', { muteable: false });
   });
 
   it('缺少 schema migration 选择 interaction 时保留 blocker 并 fail-closed', async () => {
@@ -1130,7 +1134,7 @@ describe('useVisualizerSave', () => {
     expect(serviceMock.preflightSchemaMigrations_ACU).toHaveBeenCalledTimes(1);
     expect(serviceMock.commitCurrentFloorTemplateChanges_ACU).not.toHaveBeenCalled();
     expect(toastMock.error).toHaveBeenCalledWith(
-      'Cấu trúc mẫu không qua được schema migration preflight: sheet_test_vz2: 需要确认列身份。',
+      'Cấu trúc mẫu không qua kiểm tra trước di chuyển cấu trúc bảng: sheet_test_vz2: 需要确认列身份。',
       { muteable: false },
     );
   });
@@ -1324,7 +1328,7 @@ describe('useVisualizerSave', () => {
     expect(store.lastSavedTarget).toBeNull();
     expect(store.dirty).toBe(true);
     expect(store.isSaving).toBe(false);
-    expect(toastMock.warning).toHaveBeenCalledWith('Cấu trúc mẫu đã thay đổi trong lúc schema migration preflight; vui lòng lưu lại.', { muteable: false });
+    expect(toastMock.warning).toHaveBeenCalledWith('Cấu trúc mẫu đã thay đổi trong lúc kiểm tra trước di chuyển cấu trúc bảng; vui lòng lưu lại.', { muteable: false });
   });
 
   it('当前聊天模板原子提交失败时不推进运行时、基线、scope 或锁草稿', async () => {
@@ -1390,7 +1394,7 @@ describe('useVisualizerSave', () => {
     expect(saved).toBe(true);
     expect(serviceMock.commitCurrentFloorTemplateChanges_ACU).toHaveBeenCalledTimes(1);
     expect(serviceMock.reloadStorageProvider).toHaveBeenCalledTimes(1);
-    expect(toastMock.warning).toHaveBeenCalledWith(
+    expect(toastMock.error).toHaveBeenCalledWith(
       'Đã lưu mẫu nhưng làm mới runtime SQLite thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.',
       { muteable: false },
     );
@@ -1421,7 +1425,7 @@ describe('useVisualizerSave', () => {
 
     expect(saved).toBe(true);
     expect(serviceMock.commitCurrentFloorTemplateChanges_ACU).toHaveBeenCalledTimes(1);
-    expect(toastMock.warning).toHaveBeenCalledWith(
+    expect(toastMock.error).toHaveBeenCalledWith(
       'Đã lưu mẫu nhưng làm mới dữ liệu gộp thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.',
       { muteable: false },
     );
@@ -1449,7 +1453,7 @@ describe('useVisualizerSave', () => {
 
     expect(saved).toBe(true);
     expect(serviceMock.commitCurrentFloorTemplateChanges_ACU).toHaveBeenCalledTimes(1);
-    expect(toastMock.warning).toHaveBeenCalledWith(
+    expect(toastMock.error).toHaveBeenCalledWith(
       'Đã lưu mẫu nhưng đồng bộ runtime theo phạm vi mẫu thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.',
       { muteable: false },
     );
@@ -1524,7 +1528,7 @@ describe('useVisualizerSave', () => {
     expect(saved).toBe(true);
     expect(serviceMock.commitCurrentFloorTemplateChanges_ACU).toHaveBeenCalledTimes(1);
     expect(serviceMock.saveTableLocksForSheet_ACU).toHaveBeenCalledTimes(1);
-    expect(toastMock.warning).toHaveBeenCalledWith(
+    expect(toastMock.error).toHaveBeenCalledWith(
       'Đã lưu mẫu nhưng đồng bộ dữ liệu runtime thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.',
       { muteable: false },
     );
@@ -1552,7 +1556,7 @@ describe('useVisualizerSave', () => {
 
     expect(firstSaved).toBe(true);
     expect(serviceMock.commitCurrentFloorTemplateChanges_ACU).toHaveBeenCalledTimes(1);
-    expect(toastMock.warning).toHaveBeenCalledWith(
+    expect(toastMock.error).toHaveBeenCalledWith(
       'Đã lưu mẫu nhưng chưa lưu cài đặt khóa bảng; vui lòng thử lưu lại.',
       { muteable: false },
     );
@@ -1635,7 +1639,7 @@ describe('useVisualizerSave', () => {
       sheet_keep: { ...sheet('保留表'), uid: 'sheet_keep' },
       sheet_summary: { ...sheet('总结表'), uid: 'sheet_summary' },
     }, ['sheet_keep', 'sheet_summary']);
-    serviceMock.getCurrentWorldbookConfig_ACU.mockReturnValueOnce({ summaryVectorIndexModeEnabled: true });
+    serviceMock.isVectorPipelineEnabledForCurrentChat_ACU.mockReturnValueOnce(true);
     store.deleteSheet('sheet_summary');
 
     const saved = await useVisualizerSave().saveTemplateToCurrentChat();
@@ -1662,7 +1666,7 @@ describe('useVisualizerSave', () => {
       sheet_summary_keep: { ...sheet('总体大纲'), uid: 'sheet_summary_keep' },
       sheet_summary_delete: { ...sheet('总结表'), uid: 'sheet_summary_delete' },
     }, ['sheet_keep', 'sheet_summary_keep', 'sheet_summary_delete']);
-    serviceMock.getCurrentWorldbookConfig_ACU.mockReturnValueOnce({ summaryVectorIndexModeEnabled: true });
+    serviceMock.isVectorPipelineEnabledForCurrentChat_ACU.mockReturnValueOnce(true);
     store.deleteSheet('sheet_summary_delete');
 
     const saved = await useVisualizerSave().saveTemplateToCurrentChat();
@@ -2045,7 +2049,7 @@ it('成功保存后回填临时行 ID，refresh 失败时不提前回填', async
     expect(saved).toBe(false);
     expect(serviceMock.commitCurrentFloorTemplateScopeOnly_ACU).not.toHaveBeenCalled();
     expect(serviceMock.commitCurrentFloorTemplateChanges_ACU).not.toHaveBeenCalled();
-    expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('Lưu mẫu bị chặn bởi kiểm tra trước hạ cấp'), expect.any(Object));
+    expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('Lưu mẫu bị chặn bởi kiểm tra giảm cấp'), expect.any(Object));
   });
 
   it('pristine 会话下仅修改全局注入配置但 Sheet 投影不一致时零落盘并给出先保存数据指引', async () => {

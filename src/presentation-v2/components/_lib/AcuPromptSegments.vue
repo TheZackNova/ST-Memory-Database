@@ -81,7 +81,7 @@
           placeholder="Nội dung prompt..."
           @update:model-value="$emit('update', index, { content: $event })"
         />
-        <p v-else-if="isAgentHistorySlot_ACU(seg)" class="acu-prompt-segs__history">Ngữ cảnh lịch sử thực · khối chèn cố định. Khi gửi yêu cầu, mỗi hội thoại thực được mở ra với đúng vai trò gốc, không gói thành một prompt đơn; có thể dời lên/xuống để chỉnh vị trí.</p>
+        <p v-else-if="isAgentHistorySlot_ACU(seg)" class="acu-prompt-segs__history">Vị trí chèn lịch sử hội thoại thật. Khi gửi sẽ mở ra theo vai trò hội thoại gốc, có thể di chuyển lên xuống để chỉnh vị trí.</p>
       </li>
       <li v-if="!segments.length" class="acu-prompt-segs__empty">
         {{ emptyText }}

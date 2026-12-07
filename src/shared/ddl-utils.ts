@@ -155,7 +155,17 @@ export interface DDLColumnInfo_ACU {
   defaultExpression: string | null;
 }
 
+const DDL_COLUMN_INFO_CACHE_SIZE = 128;
+const DDL_COLUMN_INFO_CACHE_MAX_LENGTH = 8192;
+const ddlColumnInfoCache = new Map<string, DDLColumnInfo_ACU[]>();
+
 export function parseDDLColumnInfos_ACU(ddl: string): DDLColumnInfo_ACU[] {
+  const cacheable = typeof ddl === 'string' && ddl.length <= DDL_COLUMN_INFO_CACHE_MAX_LENGTH;
+  if (cacheable) {
+    const cached = ddlColumnInfoCache.get(ddl);
+    if (cached) return cached.map(column => ({ ...column }));
+  }
+
   const columnNames = parseDDLColumnNames(ddl);
   const comments = parseDDLColumnComments(ddl);
   const body = getCreateTableDefinitionBody_ACU(ddl);
@@ -166,7 +176,7 @@ export function parseDDLColumnInfos_ACU(ddl: string): DDLColumnInfo_ACU[] {
     const nameMatch = withoutComments.match(/^([^\s,()]+)/);
     if (nameMatch) definitionsByName.set(nameMatch[1], withoutComments);
   }
-  return columnNames.map((sqlName, index) => {
+  const infos = columnNames.map((sqlName, index) => {
     const rawComment = comments.get(sqlName);
     const comment = typeof rawComment === 'string' && rawComment.trim() ? rawComment.trim() : null;
     const definition = definitionsByName.get(sqlName) || '';
@@ -184,6 +194,16 @@ export function parseDDLColumnInfos_ACU(ddl: string): DDLColumnInfo_ACU[] {
       defaultExpression,
     };
   });
+
+  if (cacheable && infos.length) {
+    if (ddlColumnInfoCache.size >= DDL_COLUMN_INFO_CACHE_SIZE) {
+      const oldest = ddlColumnInfoCache.keys().next();
+      if (!oldest.done) ddlColumnInfoCache.delete(oldest.value);
+    }
+    // Callers receive mutable column records, so the cache owns separate copies.
+    ddlColumnInfoCache.set(ddl, infos.map(column => ({ ...column })));
+  }
+  return infos;
 }
 
 export interface SheetColumnProjectionItem_ACU {
@@ -884,6 +904,61 @@ export function removeDDLColumnAtIndex_ACU(ddl: string, sourceIndex: number): st
     .filter((_, index) => index !== targetIndex)
     .map(column => column.sqlName.toLowerCase() === 'row_id' ? 'row_id' : (column.comment || column.sqlName)));
   if (!validation.valid) throw new Error(`DDL sau khi xóa cột không hợp lệ: ${validation.message}`);
+  return next;
+}
+
+/**
+ * Appends one nullable TEXT business column (`sqlName TEXT -- comment`) after the
+ * last column definition. Mirrors removeDDLColumnAtIndex_ACU: only
+ * one-column-per-line DDL without table constraints is accepted and every other
+ * authored byte is preserved; anything ambiguous fails closed.
+ */
+export function appendDDLColumn_ACU(ddl: string, sqlName: string, comment: string): string {
+  const value = String(ddl || '');
+  const physicalName = String(sqlName || '').trim();
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(physicalName)) {
+    throw new Error(`Tên cột vật lý「${physicalName}」của cột mới không phải định danh SQLite hợp lệ.`);
+  }
+  const label = String(comment ?? '').replace(/[\r\n]+/g, ' ').trim();
+  if (!label) throw new Error('Cột mới thiếu tên cột.');
+  const bounds = findCreateTableDefinitionBounds_ACU(value);
+  if (!bounds) throw new Error('Không phân tích được câu CREATE TABLE, không thể thêm cột an toàn.');
+  const columns = parseDDLColumnInfos_ACU(value);
+  if (columns.length === 0 || columns[0].sqlName.toLowerCase() !== 'row_id') {
+    throw new Error('Cột đầu của DDL không phải row_id, không thể thêm cột an toàn.');
+  }
+  if (columns.some(column => canonicalSqlIdentifier_ACU(column.sqlName) === physicalName.toLowerCase())) {
+    throw new Error(`DDL đã có cột vật lý「${physicalName}」.`);
+  }
+  const body = value.slice(bounds.openingIndex + 1, bounds.closingIndex);
+  const hasTableConstraint = splitColumnDefinitions(body).some(definition =>
+    /^(?:PRIMARY\s+KEY|FOREIGN\s+KEY|UNIQUE|CHECK|CONSTRAINT)\b/i.test(stripSqlLineComments_ACU(definition).trim()),
+  );
+  if (hasTableConstraint) throw new Error('DDL có ràng buộc cấp bảng, không thể tự thêm cột an toàn.');
+  const lines = body.split('\n');
+  const columnLines = lines.map((line, index) => {
+    const name = stripSqlLineComments_ACU(line).trim().match(/^([^\s,()]+)/)?.[1];
+    return name ? index : -1;
+  }).filter(index => index >= 0);
+  if (columnLines.length !== columns.length) throw new Error('DDL có định nghĩa cột nhiều dòng, không thể tự thêm cột an toàn.');
+  const lastIndex = columnLines[columnLines.length - 1];
+  const lineEnding = lines[lastIndex].endsWith('\r') ? '\r' : '';
+  const lastLine = lineEnding ? lines[lastIndex].slice(0, -1) : lines[lastIndex];
+  const code = stripSqlLineComments_ACU(lastLine);
+  if (!lastLine.startsWith(code)) throw new Error('Cột cuối của DDL có chú thích khối, không thể tự thêm cột an toàn.');
+  const codeBody = code.replace(/\s+$/, '');
+  const separator = codeBody.endsWith(',') ? '' : ',';
+  lines[lastIndex] = `${codeBody}${separator}${code.slice(codeBody.length)}${lastLine.slice(code.length)}${lineEnding}`;
+  const indent = lastLine.match(/^\s*/)?.[0] || '  ';
+  // 末列与右括号同行时，新列后补换行，避免右括号落进行注释。
+  const tail = lastIndex === lines.length - 1 ? '\n' : '';
+  lines.splice(lastIndex + 1, 0, `${indent}${physicalName} TEXT -- ${label}${lineEnding}${tail}`);
+  const next = `${value.slice(0, bounds.openingIndex + 1)}${lines.join('\n')}${value.slice(bounds.closingIndex)}`;
+  const validation = validateDDLTextAgainstHeaders_ACU(next, [
+    ...columns.map(column => column.sqlName.toLowerCase() === 'row_id' ? 'row_id' : (column.comment || column.sqlName)),
+    label,
+  ]);
+  if (!validation.valid) throw new Error(`DDL sau khi thêm cột không hợp lệ: ${validation.message}`);
   return next;
 }
 

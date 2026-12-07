@@ -5,11 +5,11 @@ export const inventorySheet = {
   uid: "sheet_in05z9vz",
   name: "Bảng vật phẩm hành trang",
   sourceData: {
-    note: "Ghi lại tất cả vật phẩm, trang bị mà nhân vật chính sở hữu. (Số cột đánh số từ 0, khớp với chỉ số cột trong dữ liệu bảng)\n- Cột 0: Tên vật phẩm - Tên của vật phẩm, không được trùng với vật phẩm đã có trong bảng.\n- Cột 1: Số lượng - Số lượng đang sở hữu.\n- Cột 2: Mô tả/Hiệu quả - Công dụng hoặc mô tả bối cảnh của vật phẩm.\n- Cột 3: Loại - Loại của vật phẩm (ví dụ: \u201Cvũ khí\u201D, \u201Cvật tiêu hao\u201D, \u201Cđồ linh tinh\u201D).",
-    initNode: "Khi khởi tạo game, dựa theo cốt truyện và thiết lập để thêm các vật phẩm mang theo ban đầu của nhân vật chính.",
-    deleteNode: "Xóa khi vật phẩm bị tiêu hao hết, vứt bỏ hoặc phá hủy.\nVí dụ SQL: DELETE FROM inventory WHERE item_name = 'Vật phẩm đã tiêu hao';\nVí dụ SQL (hàng loạt): DELETE FROM inventory WHERE quantity <= 0;",
-    updateNode: "Cập nhật khi nhận thêm vật phẩm đã có khiến số lượng tăng, hoặc khi trạng thái vật phẩm đã có thay đổi.\nVí dụ SQL: UPDATE inventory SET quantity = quantity + 3 WHERE item_name = 'Thuốc hồi phục';\nVí dụ SQL (nhiều cột): UPDATE inventory SET quantity = quantity - 1, description = 'Đã hỏng' WHERE item_name = 'Kiếm sắt';",
-    insertNode: "Thêm khi nhân vật chính nhận được vật phẩm hoàn toàn mới chưa có trong túi đồ.\nVí dụ SQL: INSERT INTO inventory (item_name, quantity, description, category) VALUES ('Vật phẩm mới', 1, 'Mô tả vật phẩm', 'Đồ linh tinh');",
+    note: "Sổ ghi các đạo cụ quan trọng, vật phẩm tiêu hao, trang bị và vật phẩm nhiệm vụ then chốt mà nhân vật chính đang giữ (đồ lặt vặt mang theo hằng ngày ghi vào “Bảng thông tin nhân vật chính·Tài sản mang theo”, tránh ghi trùng với bảng 1).\n\n【Định nghĩa cột】 (số cột đánh từ 0)\n- Cột 0: Tên vật phẩm item_name (bắt buộc, duy nhất, không được trùng tên)\n- Cột 1: Số lượng quantity (chỉ điền số, không kèm đơn vị)\n- Cột 2: Mô tả/Hiệu quả description (chức năng, trạng thái hoặc nguồn gốc)\n- Cột 3: Loại category (ví dụ “Trang bị”, “Công cụ”, “Tiêu hao”, “Vật phẩm then chốt”)",
+    initNode: "Khi khởi tạo câu chuyện, thêm các vật phẩm quan trọng ban đầu của nhân vật chính theo cốt truyện và thiết lập; nếu thế giới quan hoặc phần mở đầu không có thiết lập tương ứng thì để trống, không chèn hàng, tuyệt đối không bịa.",
+    deleteNode: "Khi vật phẩm dùng hết, bị vứt bỏ hoặc hư hỏng thì xóa theo item_name hoặc quantity<=0.\nVí dụ SQL: DELETE FROM inventory WHERE item_name = 'Băng gạc cấp cứu';",
+    updateNode: "Khi số lượng hoặc trạng thái vật phẩm đã có thay đổi thì cập nhật theo item_name.\nVí dụ SQL: UPDATE inventory SET quantity = quantity + 2 WHERE item_name = 'Băng gạc cấp cứu';",
+    insertNode: "Thêm khi nhân vật chính nhận được vật phẩm quan trọng mới chưa có trong hành trang.\nVí dụ SQL: INSERT INTO inventory (item_name, quantity, description, category) VALUES ('Chìa khóa đồng', 1, 'Chìa khóa cửa hông phòng lưu trữ cũ', 'Vật phẩm then chốt');",
     ddl: `CREATE TABLE inventory ( -- Bảng vật phẩm hành trang
   row_id INTEGER PRIMARY KEY, -- Số hàng
   item_name TEXT NOT NULL UNIQUE, -- Tên vật phẩm

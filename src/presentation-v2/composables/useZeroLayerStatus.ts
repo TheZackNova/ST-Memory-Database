@@ -78,12 +78,14 @@ function projectStatus(source: ZeroLayerEnvelope_ACU | null): ZeroLayerStatusVie
 function failedStatus(error: unknown): ZeroLayerStatusView {
   const code = error instanceof ZeroLayerError_ACU ? error.code : 'storage-read-failed';
   const recovery = code === 'persist-unknown';
+  const coldSwipes = code === 'host-cold-swipes';
   const incompatible = ['source-changed', 'scope-changed', 'corrupt-data', 'unsupported-version',
-    'chat-unavailable', 'carrier-unavailable'].includes(code);
+    'chat-unavailable', 'carrier-unavailable', 'host-cold-swipes'].includes(code);
   return { status: recovery ? 'recovery-required' : incompatible ? 'incompatible' : 'storage-read-failed',
     intent: null, label: recovery ? 'Lưu chờ xác nhận' : incompatible ? 'Hiện không khả dụng' : 'Đọc thất bại',
     detail: recovery ? 'Kết quả lưu chưa rõ, ý định bật cũng chưa được xác nhận. Làm mới chỉ đọc không thể gỡ cổng chặn, vui lòng dùng lối vào khôi phục tường minh.'
-      : incompatible ? `Danh tính cuộc trò chuyện hiện tại, lịch sử nguồn hoặc lưu trữ không thể xác nhận (${code}); sẽ không xử lý theo mặc định tắt.`
+      : coldSwipes ? 'Swipe nguội của TauriTavern chưa tải nội dung swipe của một số tầng nên không thể xác nhận lịch sử nguồn; hãy tắt swipe nguội trong cài đặt TT rồi tải lại. Dữ liệu lịch sử vẫn được giữ.'
+        : incompatible ? `Danh tính cuộc trò chuyện hiện tại, lịch sử nguồn hoặc lưu trữ không thể xác nhận (${code}); sẽ không xử lý theo mặc định tắt.`
         : 'Đọc lưu trữ cuộc trò chuyện hiện tại thất bại, ý định bật chưa rõ; có thể thử lại làm mới chỉ đọc, sẽ không lưu hay tạo lại.',
     revision: null, headTurnId: null };
 }

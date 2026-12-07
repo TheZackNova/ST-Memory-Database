@@ -27,7 +27,7 @@ vi.mock('../../../src/service/table/table-write-transaction', () => ({
   runTableWriteTransaction_ACU: async (_options: any, task: any) => task({ runCommit: async (commit: any) => commit() }),
 }));
 
-import { commitPreparedV2Recovery_ACU, prepareV2Recovery_ACU, scanV2IsolationDiagnostics_ACU } from '../../../src/service/table/table-v2-recovery-service';
+import { commitPreparedV2Recovery_ACU, exportCurrentChatRawV2FramesBackup_ACU, prepareV2Recovery_ACU, scanV2IsolationDiagnostics_ACU } from '../../../src/service/table/table-v2-recovery-service';
 import { loadTableStateFromFramesV2_ACU } from '../../../src/service/table/storage-frame-v2-replay';
 import * as storageFrameV2Replay from '../../../src/service/table/storage-frame-v2-replay';
 import { getTableDataFingerprint_ACU } from '../../../src/service/table/table-data-upgrade-audit';
@@ -200,7 +200,7 @@ describe('table-v2-recovery-service', () => {
     const summary = await prepareV2Recovery_ACU();
 
     expect(summary).toMatchObject({
-      status: 'unrecoverable',
+      status: 'healthy',
       requiresConfirmation: false,
       message: expect.stringContaining('gốc tạm của mẫu điền lại thủ công'),
     });
@@ -329,8 +329,8 @@ describe('table-v2-recovery-service', () => {
     const strict = await storageFrameV2Replay.loadTableStateFromFramesV2Detailed_ACU(h.chat, '', { updateRuntimeState: false, compatibilityMode: 'disabled' });
     expect(strict?.baseKind).toBe('compat_transition_checkpoint');
     expect(strict?.data.sheet_0.content).toEqual([['row_id', '名称'], ['1', '铁剑'], ['2', '副本']]);
-    // 再次诊断：历史已严格可回放，无需恢复。
-    await expect(prepareV2Recovery_ACU()).resolves.toMatchObject({ status: 'unrecoverable', message: expect.stringContaining('không cần khôi phục') });
+    // 再次诊断：历史已严格可回放，无需恢复，状态为 healthy。
+    await expect(prepareV2Recovery_ACU()).resolves.toMatchObject({ status: 'healthy', message: expect.stringContaining('không cần khôi phục') });
   });
 
   it('兼容宽容回放固化 plan：过渡根目标楼层 tagData 在诊断后变化时计划失效且零保存', async () => {
@@ -532,7 +532,7 @@ describe('table-v2-recovery-service', () => {
     const prepared = await prepareV2Recovery_ACU();
     expect(prepared).toMatchObject({
       status: 'recoverable_repaired_checkpoint',
-      message: expect.stringContaining('giữ lại và phát lại nghiêm ngặt artifact hậu tố'),
+      message: expect.stringContaining('giữ và phát lại nghiêm ngặt các bản ghi thay đổi lịch sử phía sau'),
     });
     await expect(commitPreparedV2Recovery_ACU(prepared.planId!)).resolves.toEqual({ status: 'committed', planId: prepared.planId });
     const tag = h.chat[0].TavernDB_ACU_IsolatedData[''];
@@ -541,7 +541,7 @@ describe('table-v2-recovery-service', () => {
     await expect(loadTableStateFromFramesV2_ACU(h.chat, '', { updateRuntimeState: false })).resolves.toEqual(data([['2', '后续']]));
 
     h.chat = chatWithFrame(frame({ kind: 'full', createdAt: 1, reason: 'init', data: data() }));
-    expect(await prepareV2Recovery_ACU()).toMatchObject({ status: 'unrecoverable', message: expect.stringContaining('không cần khôi phục') });
+    expect(await prepareV2Recovery_ACU()).toMatchObject({ status: 'healthy', message: expect.stringContaining('không cần khôi phục') });
     expect(h.save).toHaveBeenCalledTimes(1);
   });
 
@@ -697,7 +697,7 @@ describe('table-v2-recovery-service', () => {
 
     const prepared = await prepareV2Recovery_ACU();
     expect(prepared.status).not.toBe('unrecoverable_identity_conflict');
-    expect(prepared.status).toBe('unrecoverable');
+    expect(prepared.status).toBe('healthy');
     expect(prepared.message).toContain('không cần khôi phục');
     expect(h.save).not.toHaveBeenCalled();
   });
@@ -717,7 +717,7 @@ describe('table-v2-recovery-service', () => {
     expect(detailed?.identityMerges).toEqual([expect.objectContaining({ appendedRows: 0, overriddenRows: 0, conflictingRowIds: [] })]);
 
     const prepared = await prepareV2Recovery_ACU();
-    expect(prepared.status).toBe('unrecoverable');
+    expect(prepared.status).toBe('healthy');
     expect(prepared.message).toContain('không cần khôi phục');
     expect(h.save).not.toHaveBeenCalled();
   });
@@ -738,34 +738,47 @@ describe('table-v2-recovery-service', () => {
     expect(detailed?.identityMerges).toEqual([expect.objectContaining({ overriddenRows: 1, appendedRows: 0, conflictingRowIds: [] })]);
 
     const prepared = await prepareV2Recovery_ACU();
-    expect(prepared.status).toBe('unrecoverable');
+    expect(prepared.status).toBe('healthy');
     expect(prepared.message).toContain('không cần khôi phục');
     expect(h.save).not.toHaveBeenCalled();
   });
 
-  it('同名双身份：同 row_id 值不同时 winner 行保留、冲突行 id 记入 identityMerges，不静默', async () => {
+  it('同名双身份：无数据先后证据时不按引用 key 选值，并保留冲突诊断', async () => {
     const conflictData = {
       mate: { type: 'acu', version: 1 },
       sheet_legacy: { uid: 'bag', name: '背包', content: [['row_id', '名称'], ['1', '旧剑']], sourceData: {}, updateConfig: {}, exportConfig: {}, orderNo: 0 },
       sheet_beibao: { uid: 'bag2', name: '背包', content: [['row_id', '名称'], ['1', '新剑']], sourceData: {}, updateConfig: {}, exportConfig: {}, orderNo: 1 },
     } as any;
+    const original = JSON.stringify(conflictData);
     h.chat = chatWithFrame(frame({ kind: 'full', createdAt: 1, reason: 'init', data: conflictData }, []));
 
     const detailed = await storageFrameV2Replay.loadTableStateFromFramesV2Detailed_ACU(h.chat, '', { updateRuntimeState: false });
     const keys = Object.keys(detailed?.data || {}).filter(key => key.startsWith('sheet_'));
     expect(keys).toHaveLength(1);
     const winnerKey = keys[0];
-    const winnerOriginalRow = conflictData[winnerKey].content[1];
-    expect(detailed?.data[winnerKey].content).toEqual([['row_id', '名称'], winnerOriginalRow]);
+    const resolvedContent = detailed!.data[winnerKey].content;
+    expect(['旧剑', '新剑']).toContain(resolvedContent[1][1]);
     expect(detailed?.identityMerges).toEqual([expect.objectContaining({ toKey: winnerKey, conflictingRowIds: ['1'] })]);
 
+    for (const alternate of [
+      { mate: conflictData.mate, sheet_beibao: conflictData.sheet_legacy, sheet_legacy: conflictData.sheet_beibao },
+      { mate: conflictData.mate, sheet_beibao: conflictData.sheet_beibao, sheet_legacy: conflictData.sheet_legacy },
+    ]) {
+      const alternateChat = chatWithFrame(frame({ kind: 'full', createdAt: 1, reason: 'init', data: alternate }, []));
+      const replayed = await storageFrameV2Replay.loadTableStateFromFramesV2Detailed_ACU(alternateChat, '', { updateRuntimeState: false });
+      const replayedKey = Object.keys(replayed!.data).find(key => key.startsWith('sheet_'))!;
+      expect(replayed!.data[replayedKey].content).toEqual(resolvedContent);
+      expect(replayed?.identityMerges).toEqual([expect.objectContaining({ conflictingRowIds: ['1'] })]);
+    }
+    expect(JSON.stringify(conflictData)).toBe(original);
+
     const prepared = await prepareV2Recovery_ACU();
-    expect(prepared.status).toBe('unrecoverable');
+    expect(prepared.status).toBe('healthy');
     expect(prepared.message).toContain('không cần khôi phục');
     expect(h.save).not.toHaveBeenCalled();
   });
 
-  it('双身份分类：同音不同表名给出 homophone_distinct_names 且零保存', async () => {
+  it('双身份分类：同音不同表名给出清晰中文表名冲突提示且零保存', async () => {
     const conflictData = {
       mate: { type: 'acu', version: 1 },
       sheet_beibao: { uid: 'bag', name: '背包', content: [['row_id', '名称'], ['1', '背包物品']], sourceData: {}, updateConfig: {}, exportConfig: {}, orderNo: 0 },
@@ -776,9 +789,55 @@ describe('table-v2-recovery-service', () => {
     const prepared = await prepareV2Recovery_ACU();
 
     expect(prepared.status).toBe('unrecoverable_identity_conflict');
-    expect(prepared.message).toContain('homophone_distinct_names');
+    expect(prepared.message).toContain('các bảng khác tên nhưng cùng pinyin');
+    expect(prepared.message).not.toContain('identity_merge_failed');
     expect(prepared.message).toContain('被包');
     expect(h.save).not.toHaveBeenCalled();
+  });
+
+  it('提交前可直接无损导出当前聊天指定隔离域的全部原始 V2 storage frames', () => {
+    const frame0 = frame({ kind: 'full', createdAt: 1, reason: 'init', data: data([['1', '铁剑']]) });
+    const frame2 = frame(undefined, [{ seq: 1, entryId: 'e2', createdAt: 2, source: 'system', targetMessageIndex: 2, aiFloor: 2, filledSheetKeys: [], changedSheetKeys: ['sheet_0'], groupKeys: [], operations: [] }]);
+    h.chat = [
+      { is_user: false, TavernDB_ACU_IsolatedData: { '': { _acu_storage_version: 2, storageFrame: frame0 }, other: { _acu_storage_version: 2, storageFrame: frame0 } } },
+      { is_user: true, mes: 'user message' },
+      { is_user: false, TavernDB_ACU_IsolatedData: { '': { _acu_storage_version: 2, storageFrame: frame2 } } },
+    ];
+
+    const exported = exportCurrentChatRawV2FramesBackup_ACU();
+    expect(exported.format).toBe('acu-v2-raw-frames-backup');
+    expect(exported.version).toBe(1);
+    expect(exported.chatIdentifier).toBe('recovery-test');
+    expect(exported.isolationKey).toBe('');
+    expect(exported.frameCount).toBe(2);
+    expect(exported.frames.map(item => ({ messageIndex: item.messageIndex, aiFloor: item.aiFloor }))).toEqual([
+      { messageIndex: 0, aiFloor: 1 },
+      { messageIndex: 2, aiFloor: 2 },
+    ]);
+    expect(exported.frames[0].storageFrame).toEqual(frame0);
+    expect(exported.frames[0].storageFrame).not.toBe(frame0);
+    expect(exported.frames[1].storageFrame).toEqual(frame2);
+    expect(h.save).not.toHaveBeenCalled();
+  });
+
+  it('较晚 checkpoint 两侧均有变更时不再出现循环诊断文案，且不包含裸露开发者术语', async () => {
+    const logEntry = (entryId: string, targetMessageIndex: number) => ({
+      seq: 1, entryId, createdAt: 1, source: 'system', targetMessageIndex, aiFloor: targetMessageIndex + 1,
+      filledSheetKeys: [], changedSheetKeys: ['sheet_0'], groupKeys: [],
+      operations: [{ kind: 'data_replace', data: data([[String(targetMessageIndex + 1), entryId]]), reason: 'system' }],
+    });
+    h.chat = [
+      { is_user: false, TavernDB_ACU_IsolatedData: { '': { _acu_storage_version: 2, storageFrame: frame(undefined, [logEntry('prefix', 0)]) } } },
+      { is_user: false, TavernDB_ACU_IsolatedData: { '': { _acu_storage_version: 2, storageFrame: frame({ kind: 'full', createdAt: 2, reason: 'init', data: data() }) } } },
+      { is_user: false, TavernDB_ACU_IsolatedData: { '': { _acu_storage_version: 2, storageFrame: frame(undefined, [logEntry('suffix', 2)]) } } },
+    ];
+
+    const summary = await prepareV2Recovery_ACU();
+    expect(summary.status).toBe('unrecoverable_late_checkpoint_artifacts');
+    expect(summary.message).not.toContain('执行 V2 恢复诊断');
+    expect(summary.message).not.toContain('V2 replay artifact');
+    expect(summary.message).not.toContain('recovery backup');
+    expect(summary.message).toContain('xuất sao lưu khung dữ liệu gốc của cuộc trò chuyện hiện tại');
   });
 
 });

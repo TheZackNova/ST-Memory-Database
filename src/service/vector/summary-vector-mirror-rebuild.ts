@@ -15,6 +15,8 @@ import {
 import { EmbeddingBatchExecutionError_ACU } from './summary-vector-embedding-batches';
 
 import { saveChatToHostStrict_ACU } from '../../data/gateways/chat-gateway';
+import { absorbOwnTableSave_ACU, getTableReplayGeneration_ACU } from '../../shared/table-replay-generation';
+import { throwIfAborted_ACU } from '../../shared/abort-signal';
 import { getChatArray_ACU } from '../../data/gateways/chat-gateway';
 import { currentChatFileIdentifier_ACU, getCurrentIsolationKey_ACU } from '../runtime/state-manager';
 import { isV2TagData_ACU } from '../table/storage-strategy-resolver';
@@ -65,6 +67,8 @@ export interface SummaryVectorMirrorRebuildResult_ACU {
     skippedRowCount: number;
     chunkCount: number;
     reason?: string;
+    retryability?: 'retryable' | 'terminal';
+    credentialFingerprint?: string;
     errors: string[];
 }
 
@@ -215,7 +219,10 @@ async function stripSummaryVectorMirrorFrames_ACU(
                     delete ref.frame.summaryVectorIndexFrame;
                 }
             }
+            // 只删除镜像帧：表格回放快照按帧内容指纹（排除镜像）校验，吸收本次保存的代次。
+            const generationBeforeSave = getTableReplayGeneration_ACU();
             await saveChatToHostStrict_ACU();
+            absorbOwnTableSave_ACU(generationBeforeSave);
         });
     });
 }
@@ -351,7 +358,9 @@ export async function publishSummaryVectorMirrorRowRemovalSnapshot_ACU(
                     'publishSummaryVectorMirrorRowRemoval',
                 );
                 if (violation) throw new Error(violation);
+                const generationBeforeSave = getTableReplayGeneration_ACU();
                 await saveChatToHostStrict_ACU();
+                absorbOwnTableSave_ACU(generationBeforeSave);
             });
         });
     } catch (error: any) {
@@ -407,7 +416,7 @@ export async function rebuildSummaryVectorMirror_ACU(options: {
     assertActive?: () => void;
 }): Promise<SummaryVectorMirrorRebuildResult_ACU> {
     const assertActive = () => {
-        options.signal?.throwIfAborted();
+        throwIfAborted_ACU(options.signal);
         options.assertActive?.();
     };
     assertActive();
@@ -531,11 +540,26 @@ export async function rebuildSummaryVectorMirror_ACU(options: {
         } catch (error: any) {
             assertActive();
             const embeddingError = error instanceof EmbeddingBatchExecutionError_ACU ? (error as any).cause : error;
-            const credential = isVectorEmbeddingError_ACU(embeddingError)
-                && (Number((embeddingError as any).httpStatus) === 401 || Number((embeddingError as any).httpStatus) === 403);
+            const terminalKinds = new Set(['credential', 'request', 'provider-contract']);
+            const isEmbeddingErr = isVectorEmbeddingError_ACU(embeddingError);
+            const credential = isEmbeddingErr
+                && (embeddingError.kind === 'credential'
+                    || Number((embeddingError as any).httpStatus) === 401
+                    || Number((embeddingError as any).httpStatus) === 403);
+            const retryability: 'retryable' | 'terminal' = (isEmbeddingErr && terminalKinds.has(embeddingError.kind)) || credential
+                ? 'terminal'
+                : 'retryable';
             return emptyResult_ACU({
                 reason: credential ? 'embedding_unauthorized' : 'embedding_failed',
                 errors: [error?.message || String(error || 'embedding thất bại')],
+                retryability,
+                ...(credential ? {
+                    credentialFingerprint: hashUserInput_ACU([
+                        String(config.embeddingEndpoint || '').trim(),
+                        String(config.embeddingModel || '').trim(),
+                        String(config.embeddingApiKey || '').trim(),
+                    ].join('|')),
+                } : {}),
             });
         }
     } else if (reusable.size > 0) {
@@ -695,7 +719,9 @@ export async function rebuildSummaryVectorMirror_ACU(options: {
                     'rebuildSummaryVectorMirror',
                 );
                 if (violation) throw new Error(violation);
+                const generationBeforeSave = getTableReplayGeneration_ACU();
                 await saveChatToHostStrict_ACU();
+                absorbOwnTableSave_ACU(generationBeforeSave);
             });
         });
     } catch (error: any) {

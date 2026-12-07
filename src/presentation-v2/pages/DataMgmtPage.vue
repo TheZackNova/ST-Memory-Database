@@ -6,6 +6,32 @@
 
     <AcuPanelGrid class="acu-v2-data-mgmt-page__layout">
       <div class="acu-v2-data-mgmt-page__panel-stack">
+        <AcuPanel
+          v-if="flow.profileRecoveryCodes.value.length > 0"
+          data-testid="profile-recovery-panel"
+          title="Tìm lại hồ sơ cấu hình"
+          description="Phát hiện thiếu chỉ mục cấu hình toàn cục, nhưng cục bộ vẫn còn các hồ sơ cấu hình. Hãy chọn một hồ sơ để khôi phục, khôi phục xong sẽ gỡ bảo vệ ghi cài đặt."
+        >
+          <div class="acu-v2-data-mgmt-page__form-stack">
+            <div
+              v-for="code in flow.profileRecoveryCodes.value"
+              :key="code || '__default__'"
+              class="acu-v2-data-mgmt-page__history-item"
+            >
+              <span class="acu-v2-data-mgmt-page__history-code">{{ code || 'Hồ sơ cấu hình mặc định' }}</span>
+              <AcuButton
+                size="sm"
+                variant="primary"
+                :disabled="!!flow.busyAction.value || runtimeDiagnostic.busy.value"
+                :loading="flow.busyAction.value === 'recover-profile'"
+                @click="onRecoverProfileCode(code)"
+              >
+                Chuyển và khôi phục
+              </AcuButton>
+            </div>
+          </div>
+        </AcuPanel>
+
         <AcuPanel v-if="SHOW_LEGACY_DATA_MGMT_UI"
           :title="dataMgmtCopy.panels.isolation.title"
           :description="dataMgmtCopy.panels.isolation.description"
@@ -133,9 +159,7 @@
           <section class="acu-v2-data-mgmt-page__checkpoint-section" aria-labelledby="acu-checkpoint-title">
             <h3 id="acu-checkpoint-title" class="acu-v2-data-mgmt-page__section-title">Checkpoint của cuộc trò chuyện hiện tại</h3>
             <p class="acu-v2-data-mgmt-page__section-description">
-              Xuất bảng, mẫu của cuộc trò chuyện và bảng chỉ dẫn của định danh cô lập hiện tại. Nhập sẽ xóa toàn bộ tầng AI của cuộc trò chuyện hiện tại và dữ liệu bảng cục bộ của mọi định danh cô lập,
-              chỉ dựng lại dữ liệu ở tầng AI mới nhất của khóa cô lập đang kích hoạt; mẫu bảng của cuộc trò chuyện hiện tại sẽ chuyển sang mẫu trong tệp, các lần cập nhật sau sẽ dùng mẫu này.
-              Mẫu toàn cục và nội dung chat không đổi.
+              Xuất bảng, mẫu bảng và bảng hướng dẫn của cuộc trò chuyện hiện tại. Nhập sẽ xóa sạch dữ liệu bảng cục bộ ở mọi tầng của cuộc trò chuyện hiện tại, dựng lại ở tầng AI mới nhất và chuyển sang mẫu trong tệp; mẫu toàn cục và nội dung trò chuyện không đổi.
             </p>
             <div class="acu-v2-data-mgmt-page__checkpoint-actions">
               <AcuButton block :disabled="!!flow.busyAction.value || runtimeDiagnostic.busy.value" @click="flow.exportTableCheckpoint">
@@ -158,15 +182,15 @@
           >
             <h3 id="acu-mixed-storage-title" class="acu-v2-data-mgmt-page__section-title">Quyết định lưu trữ hỗn hợp</h3>
             <p class="acu-v2-data-mgmt-page__section-description">
-              Cuộc trò chuyện hiện tại phát hiện đồng thời dữ liệu legacy-v1 và V2. Quyết định: {{ flow.mixedStorageDecision.value.kind }}.
+              Cuộc trò chuyện hiện tại có cả dữ liệu bản cũ lẫn bản mới. Quyết định: <span :title="flow.mixedStorageDecision.value.kind">{{ formatMixedStorageDecisionKind(flow.mixedStorageDecision.value.kind) }}</span>。
               <template v-if="flow.mixedStorageDecision.value.diagnosticCodes.length">
-                Chẩn đoán: {{ flow.mixedStorageDecision.value.diagnosticCodes.join(', ') }}.
+                Chẩn đoán: <span :title="flow.mixedStorageDecision.value.diagnosticCodes.join(', ')">{{ formatMixedStorageDiagnosticCodes(flow.mixedStorageDecision.value.diagnosticCodes).join(', ') }}</span>。
               </template>
               <template v-if="flow.mixedStorageDecision.value.anchorStatus || flow.mixedStorageDecision.value.replayStatus">
-                Điểm neo: {{ flow.mixedStorageDecision.value.anchorStatus }}; phát lại: {{ flow.mixedStorageDecision.value.replayStatus }};
+                Mốc neo: <span :title="flow.mixedStorageDecision.value.anchorStatus">{{ formatMixedStorageAnchorStatus(flow.mixedStorageDecision.value.anchorStatus) }}</span>; Phát lại: <span :title="flow.mixedStorageDecision.value.replayStatus">{{ formatMixedStorageReplayStatus(flow.mixedStorageDecision.value.replayStatus) }}</span>；
                 số bảng tĩnh: {{ flow.mixedStorageDecision.value.staticSheetKeyCount }}.
               </template>
-              Có thể xuất trước hai snapshot độc lập; thao tác nộp chỉ tham chiếu quyết định hiện tại, không nhận hay ghi đè dữ liệu bảng từ trang.
+              Nên xuất sao lưu từng bên trước, rồi xác nhận cam kết theo phương án hiện tại.
             </p>
             <div class="acu-v2-data-mgmt-page__checkpoint-actions">
               <AcuButton block :disabled="runtimeDiagnostic.busy.value" :loading="flow.busyAction.value === 'export-mixed-storage-snapshots'" @click="flow.exportMixedStorageSnapshots">
@@ -200,11 +224,11 @@
             <h3 id="acu-v2-recovery-title" class="acu-v2-data-mgmt-page__section-title">Chẩn đoán khôi phục dữ liệu V2</h3>
             <p class="acu-v2-data-mgmt-page__section-description">
               {{ flow.v2RecoverySummary.value.message }}
-              Khôi phục chỉ dùng ứng viên đã đóng băng phía máy chủ, không đọc hay nộp dữ liệu bảng có thể chỉnh sửa từ trang.
+              Khôi phục chỉ dùng ứng viên đã được hệ thống kiểm tra và khóa, không đọc hay cam kết dữ liệu bảng chỉnh sửa được từ trang.
             </p>
             <div class="acu-v2-data-mgmt-page__checkpoint-actions">
               <AcuButton block :disabled="!!flow.busyAction.value || runtimeDiagnostic.busy.value" @click="flow.exportV2RecoveryBackups">
-                Xuất bản sao lưu frame gốc đã lưu
+                Xuất bản sao lưu frame dữ liệu gốc
               </AcuButton>
               <AcuButton
                 v-if="flow.v2RecoverySummary.value.status === 'recoverable_repaired_checkpoint' || flow.v2RecoverySummary.value.status === 'recoverable_temporary_sheet_anchor' || flow.v2RecoverySummary.value.status === 'recoverable_redundant_full_checkpoint' || flow.v2RecoverySummary.value.status === 'recoverable_from_recovery_backup'"
@@ -248,8 +272,20 @@
               <div v-for="diagnostic in flow.v2IsolationDiagnostics.value" :key="diagnostic.isolationKey" class="acu-v2-data-mgmt-page__history-item">
                 <strong>{{ diagnostic.isolationKey || 'Miền cô lập mặc định' }}</strong>
                 <p>{{ diagnostic.message }}</p>
-                <p v-if="!diagnostic.isCurrentIsolation">Hãy chuyển sang miền cô lập đó rồi chẩn đoán lại; lần nộp khôi phục hiện tại sẽ không thực hiện xuyên miền cô lập.</p>
-                <p v-else-if="diagnostic.status.startsWith('recoverable_')">Miền cô lập hiện tại có ứng viên khôi phục được, hãy dùng “Chẩn đoán khôi phục dữ liệu V2” bên dưới để tạo kế hoạch có thể nộp.</p>
+                <template v-if="!diagnostic.isCurrentIsolation">
+                  <p>Cam kết khôi phục hiện tại không chạy xuyên phạm vi cô lập; có thể chuyển sang phạm vi cô lập đó rồi chẩn đoán lại.</p>
+                  <AcuButton
+                    size="sm"
+                    variant="primary"
+                    data-testid="switch-isolation-diagnose-btn"
+                    :disabled="!!flow.busyAction.value || runtimeDiagnostic.busy.value"
+                    :loading="flow.busyAction.value === 'switch-and-prepare-v2-recovery'"
+                    @click="onSwitchIsolationAndDiagnose(diagnostic.isolationKey)"
+                  >
+                    Chuyển sang phạm vi cô lập đó và chẩn đoán
+                  </AcuButton>
+                </template>
+                <p v-else-if="diagnostic.status.startsWith('recoverable_')">Phạm vi cô lập hiện tại có ứng viên có thể khôi phục, hãy bấm「Chẩn đoán khôi phục dữ liệu V2」bên dưới để tạo kế hoạch có thể cam kết.</p>
               </div>
             </div>
           </section>
@@ -263,12 +299,12 @@
             </h3>
             <p class="acu-v2-data-mgmt-page__meta">{{ dataMgmtCopy.panels.backup.sqliteRuntime.description }}</p>
             <dl class="acu-v2-data-mgmt-page__runtime-health" data-testid="sqlite-runtime-health">
-              <div><dt>{{ dataMgmtCopy.panels.backup.sqliteRuntime.healthSnapshot.status }}</dt><dd>{{ runtimeDiagnostic.health.value.status }}</dd></div>
-              <div><dt>{{ dataMgmtCopy.panels.backup.sqliteRuntime.healthSnapshot.expectedMode }}</dt><dd>{{ runtimeDiagnostic.health.value.expectedMode }}</dd></div>
-              <div><dt>{{ dataMgmtCopy.panels.backup.sqliteRuntime.healthSnapshot.activeMode }}</dt><dd>{{ runtimeDiagnostic.health.value.activeMode || dataMgmtCopy.panels.backup.sqliteRuntime.healthSnapshot.unavailable }}</dd></div>
-              <div><dt>{{ dataMgmtCopy.panels.backup.sqliteRuntime.healthSnapshot.source }}</dt><dd>{{ runtimeDiagnostic.health.value.source || dataMgmtCopy.panels.backup.sqliteRuntime.healthSnapshot.unavailable }}</dd></div>
+              <div><dt>{{ dataMgmtCopy.panels.backup.sqliteRuntime.healthSnapshot.status }}</dt><dd :title="runtimeDiagnostic.health.value.status">{{ formatSqliteRuntimeStatus(runtimeDiagnostic.health.value.status) }}</dd></div>
+              <div><dt>{{ dataMgmtCopy.panels.backup.sqliteRuntime.healthSnapshot.expectedMode }}</dt><dd :title="runtimeDiagnostic.health.value.expectedMode">{{ formatStorageModeLabel(runtimeDiagnostic.health.value.expectedMode) }}</dd></div>
+              <div><dt>{{ dataMgmtCopy.panels.backup.sqliteRuntime.healthSnapshot.activeMode }}</dt><dd :title="runtimeDiagnostic.health.value.activeMode || undefined">{{ runtimeDiagnostic.health.value.activeMode ? formatStorageModeLabel(runtimeDiagnostic.health.value.activeMode) : dataMgmtCopy.panels.backup.sqliteRuntime.healthSnapshot.unavailable }}</dd></div>
+              <div><dt>{{ dataMgmtCopy.panels.backup.sqliteRuntime.healthSnapshot.source }}</dt><dd :title="runtimeDiagnostic.health.value.source">{{ runtimeDiagnostic.health.value.source ? formatSqliteRuntimeSource(runtimeDiagnostic.health.value.source) : dataMgmtCopy.panels.backup.sqliteRuntime.healthSnapshot.unavailable }}</dd></div>
               <div><dt>{{ dataMgmtCopy.panels.backup.sqliteRuntime.healthSnapshot.loadToken }}</dt><dd>{{ runtimeDiagnostic.health.value.loadToken }}</dd></div>
-              <div><dt>{{ dataMgmtCopy.panels.backup.sqliteRuntime.healthSnapshot.failureCode }}</dt><dd>{{ runtimeDiagnostic.health.value.failureCode || dataMgmtCopy.panels.backup.sqliteRuntime.healthSnapshot.unavailable }}</dd></div>
+              <div><dt>{{ dataMgmtCopy.panels.backup.sqliteRuntime.healthSnapshot.failureCode }}</dt><dd :title="runtimeDiagnostic.health.value.failureCode">{{ runtimeDiagnostic.health.value.failureCode ? formatSqliteRuntimeFailureCode(runtimeDiagnostic.health.value.failureCode) : dataMgmtCopy.panels.backup.sqliteRuntime.healthSnapshot.unavailable }}</dd></div>
             </dl>
             <div v-if="runtimeDiagnostic.isVisible.value" class="acu-v2-data-mgmt-page__checkpoint-actions">
               <AcuButton
@@ -312,7 +348,7 @@
             <div class="acu-v2-data-mgmt-page__form-stack">
               <AcuFormRow
                 label="Số tầng dữ liệu giữ lại"
-                hint="Sau khi tự động cập nhật xong, dữ liệu plugin của các tầng cũ vượt phạm vi giữ lại sẽ bị dọn; không ảnh hưởng nội dung chat."
+                :hint="flow.retainRecentLayersHint.value"
               >
                 <AcuInput
                   type="number"
@@ -345,7 +381,7 @@
             <div class="acu-v2-data-mgmt-page__form-grid">
               <AcuFormRow
                 label="Tầng bắt đầu"
-                hint="Bắt đầu từ phản hồi AI ở tầng thứ N, để trống là tầng 1."
+                hint="Bắt đầu từ phản hồi AI tầng N, để trống là tầng 1."
               >
                 <AcuInput
                   :model-value="flow.deleteRange.startFloor"
@@ -397,7 +433,7 @@
                 />
               </div>
               <p class="acu-v2-data-mgmt-page__meta">
-                Khi tích, chỉ xóa dữ liệu của các bảng đã chọn trong phạm vi tầng (gồm cả dữ liệu của các bảng này trong checkpoint), các bảng khác, mẫu và bảng chỉ dẫn đều không bị ảnh hưởng; không tích thì xóa theo toàn bộ tầng.
+                Khi đánh dấu chỉ xóa dữ liệu của các bảng đã chọn trong phạm vi (gồm bảng tương ứng trong Checkpoint), bảng khác và mẫu không bị ảnh hưởng; không đánh dấu thì xóa theo cả tầng.
               </p>
             </div>
 
@@ -407,7 +443,9 @@
             <p class="acu-v2-data-mgmt-page__meta">
               {{ flow.hasDeleteSheetSelection.value
                 ? `Hiện đã giới hạn ${flow.deleteSheetKeys.value.length} bảng: ${flow.selectedDeleteSheetNames.value.join(', ')}. Xóa theo bảng sẽ không xóa sạch cứng, kể cả khi phạm vi bao phủ toàn bộ tầng.`
-                : 'Phạm vi tầng áp dụng cho cả hai nút xóa. «Xóa tất cả dữ liệu cục bộ» sẽ xóa sạch cứng khi phạm vi bao phủ toàn bộ tầng AI, còn khi phạm vi chỉ là một phần thì chỉ xóa dữ liệu điền bảng của các tầng tương ứng.' }}
+                : (SHOW_LEGACY_DATA_MGMT_UI
+                    ? 'Phạm vi tầng áp dụng cho cả hai nút xóa. «Xóa tất cả dữ liệu cục bộ» sẽ xóa sạch cứng khi phạm vi bao phủ toàn bộ tầng AI, còn khi phạm vi chỉ là một phần thì chỉ xóa dữ liệu điền bảng của các tầng tương ứng.'
+                    : '「Xóa toàn bộ dữ liệu cục bộ」sẽ xóa sạch hoàn toàn khi phạm vi bao phủ mọi tầng AI, khi phạm vi chỉ một phần thì chỉ xóa dữ liệu điền bảng của các tầng tương ứng.') }}
             </p>
 
           <div
@@ -449,7 +487,7 @@
             </AcuButton>
           </div>
           <p class="acu-v2-data-mgmt-page__meta">
-            Dọn toàn bộ nhãn cô lập đã ngừng dùng cùng cài đặt toàn cục/mẫu bảng của chúng, và chuyển về dữ liệu mặc định; không xóa nội dung chat hay dữ liệu bảng lịch sử đã lưu của từng cuộc trò chuyện. Hiện phát hiện {{ flow.legacyIsolationCount.value }} nhãn cô lập cũ.
+            Dọn toàn bộ nhãn cô lập cũ đã ngừng dùng cùng cài đặt của chúng rồi chuyển về mặc định, không ảnh hưởng nội dung trò chuyện và dữ liệu bảng lịch sử. Hiện phát hiện {{ flow.legacyIsolationCount.value }} nhãn cô lập cũ.
           </p>
         </AcuPanel>
       </div>
@@ -477,6 +515,16 @@ import {
   type ResetDefaultsCleanupOptions,
 } from "../composables/useDataManagement";
 import { dataMgmtCopy } from "../copy/data-mgmt-copy";
+import {
+  formatMixedStorageAnchorStatus,
+  formatMixedStorageDecisionKind,
+  formatMixedStorageDiagnosticCodes,
+  formatMixedStorageReplayStatus,
+  formatSqliteRuntimeFailureCode,
+  formatSqliteRuntimeSource,
+  formatSqliteRuntimeStatus,
+  formatStorageModeLabel,
+} from "../copy/error-enum-labels";
 import { useDialogStore } from "../stores/dialog-store";
 import type { MixedStorageCommitAction_ACU } from "../../shared/models/mixed-storage-commit-action";
 
@@ -553,6 +601,16 @@ async function onApplyIsolation(): Promise<void> {
   await flow.applyIsolation();
 }
 
+async function onRecoverProfileCode(code: string): Promise<void> {
+  if (runtimeDiagnostic.busy.value) return;
+  await flow.recoverProfileCode(code);
+}
+
+async function onSwitchIsolationAndDiagnose(isolationKey: string): Promise<void> {
+  if (runtimeDiagnostic.busy.value) return;
+  await flow.switchIsolationAndPrepareV2Recovery(isolationKey);
+}
+
 async function onRemoveHistory(code: string): Promise<void> {
   if (runtimeDiagnostic.busy.value) return;
   await flow.removeHistory(code);
@@ -592,8 +650,8 @@ async function onImportTableCheckpoint(file: File): Promise<void> {
   if (runtimeDiagnostic.busy.value) return;
   const checkpoint = await flow.parseTableCheckpoint(file);
   if (!checkpoint) return;
-  const sourceStorageMode = checkpoint.source.storageMode;
-  const targetStorageMode = flow.getCheckpointTargetStorageMode();
+  const sourceStorageMode = formatStorageModeLabel(checkpoint.source.storageMode);
+  const targetStorageMode = formatStorageModeLabel(flow.getCheckpointTargetStorageMode());
   const confirmed = await dialogStore.confirm({
     title: "Khôi phục Checkpoint của cuộc trò chuyện hiện tại",
     message: `Nhập sẽ xóa toàn bộ tầng AI của cuộc trò chuyện hiện tại và dữ liệu bảng cục bộ của mọi định danh cô lập.
@@ -701,7 +759,7 @@ async function onCommitMixedStorageDecision(action: MixedStorageCommitAction_ACU
   const confirmed = await dialogStore.confirm({
     title: isMerge ? 'Nộp ứng viên gộp lưu trữ hỗn hợp' : 'Giữ dữ liệu V2 và dọn legacy',
     message: isMerge
-      ? 'Chỉ nộp ứng viên gộp đã được đóng băng phía máy chủ và qua kiểm toán. Trang sẽ không nộp bất kỳ dữ liệu bảng có thể chỉnh sửa nào. Xác nhận tiếp tục?'
+      ? 'Chỉ cam kết ứng viên gộp đã được hệ thống kiểm tra, khóa và thẩm định đạt. Trang sẽ không cam kết bất kỳ dữ liệu bảng chỉnh sửa được nào. Xác nhận tiếp tục?'
       : 'Sẽ giữ dữ liệu V2 đã xác minh và dọn dữ liệu legacy-v1 dư thừa. Xác nhận tiếp tục?',
     confirmLabel: isMerge ? 'Tiếp tục nộp ứng viên' : 'Giữ V2',
     confirmVariant: 'danger',
@@ -710,7 +768,7 @@ async function onCommitMixedStorageDecision(action: MixedStorageCommitAction_ACU
   if (isMerge) {
     const secondConfirmed = await dialogStore.confirm({
       title: 'Xác nhận lại ứng viên gộp',
-      message: 'Nội dung ứng viên lấy quyết định đã đóng băng phía máy chủ làm chuẩn; sau khi nộp sẽ không dùng dữ liệu legacy ghi đè V2. Xác nhận nộp?',
+      message: 'Nội dung ứng viên theo quyết định đã được hệ thống kiểm tra và khóa; sau khi cam kết sẽ không dùng dữ liệu legacy ghi đè V2. Xác nhận cam kết?',
       confirmLabel: 'Xác nhận nộp ứng viên',
       confirmVariant: 'danger',
     });
@@ -734,10 +792,10 @@ async function onCommitV2Recovery(mode: V2RecoveryCommitMode): Promise<void> {
         ? 'Cố định phát lại tương thích thành gốc chuyển tiếp'
         : 'Áp dụng sửa chữa V2 Checkpoint',
     message: isOrphan
-      ? 'Chỉ nộp ứng viên data_replace không điểm neo đã được đóng băng phía máy chủ. frame gốc sẽ được giữ làm bản sao lưu cô lập, trang sẽ không nộp bất kỳ dữ liệu bảng có thể chỉnh sửa nào. Xác nhận tiếp tục?'
+      ? 'Chỉ cam kết ứng viên data_replace không mốc neo đã được hệ thống kiểm tra và khóa. Frame gốc sẽ được giữ làm bản sao lưu cô lập, trang sẽ không cam kết bất kỳ dữ liệu bảng chỉnh sửa được nào. Xác nhận tiếp tục?'
       : isCompatFixation
         ? 'Sẽ ghi kết quả đọc của phát lại tương thích khoan dung hiện tại thành gốc chuyển tiếp có thể phát lại nghiêm ngặt (ghi trong tagData của tin nhắn, không ghi lại bất kỳ storage frame nào). Sau khi cố định, việc ghi và bắt kịp trở lại bình thường; lịch sử gốc vẫn được giữ đầy đủ. Xác nhận tiếp tục?'
-        : 'Chỉ nộp ứng viên sửa chữa Checkpoint đã được đóng băng phía máy chủ và qua kiểm toán. frame gốc sẽ được giữ làm bản sao lưu cô lập. Xác nhận tiếp tục?',
+        : 'Chỉ cam kết ứng viên sửa Checkpoint đã được hệ thống kiểm tra, khóa và thẩm định đạt. Frame gốc sẽ được giữ làm bản sao lưu cô lập. Xác nhận tiếp tục?',
     confirmLabel: isOrphan ? 'Tiếp tục khôi phục' : isCompatFixation ? 'Cố định' : 'Áp dụng sửa chữa',
     confirmVariant: 'danger',
   });
@@ -745,7 +803,7 @@ async function onCommitV2Recovery(mode: V2RecoveryCommitMode): Promise<void> {
   if (isOrphan) {
     const secondConfirmed = await dialogStore.confirm({
       title: 'Xác nhận lại khôi phục không điểm neo',
-      message: 'data_replace không điểm neo sẽ được nâng thành full checkpoint mới. Nội dung khôi phục hoàn toàn lấy ứng viên đã đóng băng phía máy chủ làm chuẩn. Xác nhận nộp?',
+      message: 'data_replace không mốc neo sẽ được nâng thành full checkpoint mới. Nội dung khôi phục hoàn toàn theo ứng viên đã được hệ thống kiểm tra và khóa. Xác nhận cam kết?',
       confirmLabel: 'Xác nhận nộp khôi phục',
       confirmVariant: 'danger',
     });
@@ -754,7 +812,7 @@ async function onCommitV2Recovery(mode: V2RecoveryCommitMode): Promise<void> {
   if (compatRequiresIdentityConfirmation) {
     const secondConfirmed = await dialogStore.confirm({
       title: 'Xác nhận lại việc gộp định danh sheetKey',
-      message: 'Kết quả phát lại tương thích đã gộp các bảng cùng tên nhưng khác key theo mức ưu tiên key: khi trùng row_id, hàng bị ghi đè sẽ bị bỏ vĩnh viễn, cột không chuyển đổi định danh. Sau khi cố định, kết quả gộp này trở thành căn cứ định danh của lịch sử bền vững. Xác nhận nộp?',
+      message: 'Khi gộp dữ liệu cũ có bảng trùng tên, các hàng xung đột sẽ bị ghi đè theo thứ tự ưu tiên và không thể khôi phục. Xác nhận cam kết?',
       confirmLabel: 'Xác nhận gộp và cố định',
       confirmVariant: 'danger',
     });
@@ -786,7 +844,7 @@ async function onResetAllDefaults(): Promise<void> {
   const selected = await dialogStore.selectMany<ResetDefaultsCleanupKey>({
     title: "Khôi phục cấu hình mặc định",
     message:
-      "Chọn các mục cần khôi phục hoặc dọn lần này. Mặc định chọn tất cả; bỏ chọn một mục thì nội dung tương ứng được giữ lại. Quy trình này không xóa nội dung chat, dữ liệu tầng cục bộ, cấu hình API hay thư viện preset toàn cục.",
+      "Đánh dấu các mục cần khôi phục hoặc dọn, bỏ đánh dấu thì giữ lại. Không xóa nội dung trò chuyện, dữ liệu bảng, cấu hình API hay thư viện preset toàn cục.",
     options: resetDefaultsCleanupOptions,
     confirmLabel: "Khôi phục theo mục đã chọn",
     confirmVariant: "danger",

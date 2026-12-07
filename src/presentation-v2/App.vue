@@ -1,7 +1,16 @@
 <template>
   <div class="acu-v2-app">
-    <DeskPetLayer />
+    <DeskPetLayer @open-dashboard="emit('openDashboard')" />
     <div v-show="rootShell.isOpen" class="acu-v2-app__shell">
+      <div v-if="settingsPersistence.unsaved.value" class="acu-v2-app__unsaved" role="alert">
+        <span class="acu-v2-app__unsaved-text">{{ SETTINGS_UNSAVED_TEXT_ACU }}</span>
+        <AcuButton size="sm" variant="danger" @click="settingsPersistence.exportBackup()">Xuất cấu hình hiện tại</AcuButton>
+      </div>
+      <div v-if="settingsRescue.candidate.value" class="acu-v2-app__unsaved acu-v2-app__unsaved--rescue" role="status">
+        <span class="acu-v2-app__unsaved-text">Phát hiện bản sao cấu hình chưa ghi lúc {{ settingsRescue.candidateTime.value }}, mới hơn cài đặt SillyTavern hiện tại.</span>
+        <AcuButton size="sm" variant="primary" :loading="settingsRescue.busy.value" @click="confirmRestoreRescue">Khôi phục</AcuButton>
+        <AcuButton size="sm" :disabled="settingsRescue.busy.value" @click="settingsRescue.decline()">Bỏ qua</AcuButton>
+      </div>
       <div class="acu-v2-app__body">
         <Sidebar v-if="!visualizer.isActive" class="acu-v2-app__desktop-sidebar" />
         <div class="acu-v2-app__content">
@@ -141,6 +150,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import AcuButton from "./components/_lib/AcuButton.vue";
 import AcuDialogHost from "./components/_lib/AcuDialogHost.vue";
 import AcuFileButton from "./components/_lib/AcuFileButton.vue";
 import AcuIconButton from "./components/_lib/AcuIconButton.vue";
@@ -151,6 +161,8 @@ import Sidebar from "./components/Sidebar.vue";
 import { useChatChangedListener } from "./composables/useChatChangedListener";
 import { useTemplateRuntimeChangeListener } from "./composables/useTemplateRuntimeChangeListener";
 import { useDevOptions } from "./composables/useDevOptions";
+import { SETTINGS_UNSAVED_TEXT_ACU, useSettingsPersistence } from "./composables/useSettingsPersistence";
+import { useSettingsRescue } from "./composables/useSettingsRescue";
 import { canCloseUi } from "./composables/useUiCloseGuard";
 import { useDialogStore } from "./stores/dialog-store";
 import { useRootShellStore } from "./stores/root-shell-store";
@@ -170,7 +182,7 @@ import {
   type AcuUiScale,
 } from "./stores/appearance-store";
 
-const emit = defineEmits<{ (event: "close"): void }>();
+const emit = defineEmits<{ (event: "close"): void; (event: "openDashboard"): void }>();
 const rootShell = useRootShellStore();
 const router = useRouterStore();
 const dialogStore = useDialogStore();
@@ -179,6 +191,20 @@ const themeStore = useThemeStore();
 const toastStore = useToastStore();
 const uiMode = useUiModeStore();
 const visualizer = useVisualizerStore();
+const settingsPersistence = useSettingsPersistence();
+const settingsRescue = useSettingsRescue();
+
+async function confirmRestoreRescue(): Promise<void> {
+  const confirmed = await dialogStore.confirm({
+    title: "Khôi phục bản sao cấu hình",
+    message: `Sẽ dùng bản sao lúc ${settingsRescue.candidateTime.value} ghi đè cấu hình cơ sở dữ liệu hiện tại và tải lại cài đặt.`,
+    confirmLabel: "Khôi phục",
+    confirmVariant: "danger",
+  });
+  if (!confirmed) return;
+  await settingsRescue.restore();
+}
+
 const isMobileNavOpen = ref(false);
 const isMobileNavRendered = ref(false);
 const isMobileNavClosing = ref(false);
@@ -458,6 +484,28 @@ function clearMobileNavCloseTimer(): void {
   color: var(--acu-text-1);
   font-family: var(--acu-font-ui);
   font-size: var(--acu-font-size-body, 12px);
+}
+
+.acu-v2-app__unsaved {
+  display: flex;
+  align-items: center;
+  gap: var(--acu-space-250, 10px);
+  flex: 0 0 auto;
+  padding: var(--acu-space-150, 6px) var(--acu-space-3, 12px);
+  background: color-mix(in srgb, var(--acu-danger) 14%, var(--acu-bg-0));
+  color: var(--acu-text-1);
+  font-size: var(--acu-font-size-body, 12px);
+  line-height: 1.5;
+}
+
+.acu-v2-app__unsaved-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.acu-v2-app__unsaved--rescue {
+  background: color-mix(in srgb, var(--acu-warning) 14%, var(--acu-bg-0));
 }
 
 .acu-v2-app__header {

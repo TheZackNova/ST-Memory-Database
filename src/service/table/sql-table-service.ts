@@ -102,7 +102,9 @@ function resolveSnapshotMate_ACU(tableData: TableDataObject_ACU): Mate_ACU {
 }
 
 export function normalizeSqlStatementsForRuntimeLog_ACU(sqlStatements: string): string[] {
-  const cleaned = String(sqlStatements || '').replace(/<!--|-->/g, '').trim();
+  let cleaned = String(sqlStatements || '').replace(/<!--|-->/g, '').trim();
+  const fenceMatch = cleaned.match(/^```[a-zA-Z0-9_-]*\s*\r?\n([\s\S]*?)\r?\n```$/);
+  if (fenceMatch) cleaned = fenceMatch[1].trim();
   if (!cleaned) return [];
   return splitSqlStatements(cleaned)
     .map(stmt => normalizeStatementValues(normalizeSqlStructure(stmt)))
@@ -362,7 +364,7 @@ export function rebindSqlMutationTableIdentifiers_ACU(
   const templateSource = supplementalData === undefined
     ? resolveCurrentChatTemplateForAliases_ACU()
     : supplementalData;
-  // 生成路径和 Strict JSON/调度使用同一份显式身份别名契约。SQL token 一旦
+  // 生成路径和调度使用同一份显式身份别名契约。SQL token 一旦
   // 被唯一解析，必须立即替换为物理名；不能因 AI 使用显示名或历史名称而
   // 原样交给 SQLite，再在提交阶段误判为未知/跨表。
   const { aliases, conflicts } = buildSheetTableAliasMap_ACU(
@@ -645,18 +647,6 @@ export class SqlRuntimeSchemaInvalidError_ACU extends Error {
     super(message);
     this.name = 'SqlRuntimeSchemaInvalidError_ACU';
     Object.defineProperty(this, 'code', { value: 'SQL_RUNTIME_SCHEMA_INVALID_ACU', enumerable: false });
-  }
-}
-
-/**
- * 提交时检测到 live SQLite runtime schema 与请求前冻结 schema 不一致。
- * 必须在任何 SQLite mutation 前中止（零写入），并分类为 infrastructure/precondition。
- */
-export class SqlRuntimeSchemaStaleError_ACU extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'SqlRuntimeSchemaStaleError_ACU';
-    Object.defineProperty(this, 'code', { value: 'SQL_RUNTIME_SCHEMA_STALE_ACU', enumerable: false });
   }
 }
 
@@ -1492,7 +1482,10 @@ export class SqlTableService implements ITableStorageProvider {
   }> {
     try {
       const mergedData = await mergeAllIndependentTables_ACU();
-      return await this.loadFromData(mergedData as TableDataObject_ACU | null);
+      return await this.loadFromData(
+        mergedData as TableDataObject_ACU | null,
+        mergedData ? { allowTemplateSeedOverlay: false } : undefined,
+      );
     } catch (e: any) {
       const errMsg = e?.message || String(e);
       logError_ACU(`[SqlTableService] 回放聊天数据失败: ${errMsg}`);
@@ -1510,7 +1503,10 @@ export class SqlTableService implements ITableStorageProvider {
    * （引擎已初始化、empty-schema mapper 已发布、`isReady() === true`）；
    * 仅当 `error` 存在时才表示加载失败，此时 runtime 被重置为 not-ready。
    */
-  async loadFromData(data: TableDataObject_ACU | null): Promise<{
+  async loadFromData(
+    data: TableDataObject_ACU | null,
+    options?: { allowTemplateSeedOverlay?: boolean },
+  ): Promise<{
     loaded: boolean;
     source: 'merged' | 'initialized' | 'empty';
     error?: string;
@@ -1546,17 +1542,29 @@ export class SqlTableService implements ITableStorageProvider {
     }
 
     try {
-      // 判断 mergedData 是否包含真正的用户/AI 写入的数据行，还是仅有模板空壳。
-      const hasRealDataRows = mergedData && Object.keys(mergedData)
-        .filter(k => k.startsWith('sheet_'))
-        .some(k => {
-          const sheet = (mergedData as any)[k];
-          if (!sheet?.content || !Array.isArray(sheet.content) || sheet.content.length <= 1) return false;
-          if (sheet._acu_from_base_state) return false;
-          return true;
-        });
+      // 区分「已有持久化表结构的空快照」与「尚未落盘的新聊天/基底模板空壳」：
+      // 只要 mergedData 已包含持久化 sheet_*（且并非全部来自旧版 greeting base_state），
+      // 即使所有表当前均无数据行（如空 full checkpoint 或全清空后保存），也绝不得进入
+      // _buildInitialRuntimeTableData_ACU 用当前最新模板静默覆写 sourceData.ddl/content[0] 或回灌 seedRows；
+      // 否则 live SQLite 结构会与聊天里已持久化的 checkpoint 分叉，触发 V2 写前探针报 has no column named。
+      const sheetKeys = mergedData
+        ? Object.keys(mergedData).filter(k => k.startsWith('sheet_'))
+        : [];
+      const hasAnySheet = sheetKeys.length > 0;
+      const allSheetsFromBaseState = hasAnySheet
+        && sheetKeys.every(k => Boolean((mergedData as any)[k]?._acu_from_base_state));
+      const hasRealDataRows = hasAnySheet && sheetKeys.some(k => {
+        const sheet = (mergedData as any)[k];
+        if (!sheet?.content || !Array.isArray(sheet.content) || sheet.content.length <= 1) return false;
+        if (sheet._acu_from_base_state) return false;
+        return true;
+      });
+      const allowTemplateOverlay = options?.allowTemplateSeedOverlay === true
+        || (options?.allowTemplateSeedOverlay !== false && shouldUseInitialSeedRows_ACU());
+      const shouldBuildInitialFromTemplate = !this.isolatedRuntime_ACU
+        && (!hasAnySheet || allSheetsFromBaseState || (!hasRealDataRows && allowTemplateOverlay));
 
-      if ((!mergedData || !hasRealDataRows) && !this.isolatedRuntime_ACU) {
+      if (shouldBuildInitialFromTemplate) {
         const runtimeSeedSource = mergedData;
         const runtimeSeedData = this._buildInitialRuntimeTableData_ACU(runtimeSeedSource);
         if (runtimeSeedData) {
@@ -1587,6 +1595,12 @@ export class SqlTableService implements ITableStorageProvider {
         return { loaded: false, source: 'empty' };
       }
 
+      for (const k of sheetKeys) {
+        const sheet = (mergedData as any)[k];
+        if (sheet && typeof sheet === 'object') {
+          delete sheet._acu_from_base_state;
+        }
+      }
       this.syncBridge.loadFromTableData(mergedData as TableDataObject_ACU, { strict: true, allowRuntimeDdlFallback: true });
       this._validateRuntimeSchema_ACU(mergedData as TableDataObject_ACU);
       this._publishCanonicalView_ACU(mergedData as TableDataObject_ACU);
@@ -1652,6 +1666,25 @@ export class SqlTableService implements ITableStorageProvider {
       logError_ACU(`[SqlTableService] 运行时全量替换失败: ${message}`);
       return { success: false, modifiedKeys: [], appliedEdits: 0, error: message };
     }
+  }
+
+  syncSheetRowsFromData_ACU(data: TableDataObject_ACU, sheetKeys: readonly string[]): TableDataObject_ACU {
+    this._ensureInitialized();
+    const uniqueKeys = [...new Set((sheetKeys || []).filter(key => typeof key === 'string' && key.startsWith('sheet_')))];
+    const entries: Array<{ sheetKey: string; sheet: Sheet_ACU }> = [];
+    for (const sheetKey of uniqueKeys) {
+      const sheet = (data as any)?.[sheetKey] as Sheet_ACU | undefined;
+      if (sheet && Array.isArray(sheet.content)) {
+        entries.push({ sheetKey, sheet });
+      }
+    }
+    if (entries.length === 0) {
+      return this._exportCurrentDataStrict();
+    }
+    this.syncBridge.replaceSheetsRowsInPlace(entries);
+    const exportedData = this._exportCurrentDataStrict();
+    this._publishCanonicalView_ACU(exportedData);
+    return exportedData;
   }
 
   clearRuntimeData(): void {
@@ -1749,9 +1782,6 @@ export class SqlTableService implements ITableStorageProvider {
     _updateMode?: string,
     scope?: SqlTableApplyScope_ACU,
   ): ApplyEditsWithRowIdMaterializationResult_ACU {
-    // 请求级冻结 runtime schema 是本轮写路径的 schema 权威；提交前必须确认
-    // live SQLite 与其一致。若 AI 等待期间 schema 漂移，零 mutation 中止。
-    this._assertRuntimeSchemaCurrent(scope);
     this._ensureInitialized();
     this._ensureTablesFromTemplate(scope);
 
@@ -2134,35 +2164,6 @@ export class SqlTableService implements ITableStorageProvider {
   private _ensureInitialized(): void {
     if (!this._initialized || !this.engine.isReady) {
       throw new Error('[SqlTableService] Engine SQLite chưa được khởi tạo, hãy gọi loadFromChat() trước');
-    }
-  }
-
-  /**
-   * 提交前 schema 一致性 gate：live SQLite runtime 与请求前冻结的 runtime schema
-   * 必须一致，否则任何 SQLite mutation 都不得执行（fail-closed，零写入）。
-   *
-   * 比较依据是冻结 digest 与当前实时导出（仅 activeSheetKeys 参与）的 digest。
-   * 无冻结 scope 时跳过（旧调用方/低层工具路径），不收紧 Native 与历史 replay。
-   */
-  private _assertRuntimeSchemaCurrent(scope?: SqlTableApplyScope_ACU): void {
-    const frozenDigest = scope?.runtimeSchema?.digest;
-    if (!frozenDigest) return; // 无冻结 schema：兼容旧调用方，不做 gate。
-    if (!this._initialized || !this.engine.isReady) {
-      throw new SqlRuntimeSchemaInvalidError_ACU('Runtime SQLite chưa sẵn sàng, không thể xác minh tính nhất quán của schema đã đóng băng, đã chặn lần ghi này.');
-    }
-    let currentData: TableDataObject_ACU | null;
-    try {
-      const mate = (this._readCanonicalView_ACU()?.mate as Mate_ACU) || DEFAULT_MATE_ACU;
-      currentData = this.syncBridge.exportToTableData(mate);
-    } catch (error: any) {
-      throw new SqlRuntimeSchemaInvalidError_ACU(`Không thể xuất schema SQLite hiện tại để xác minh tính nhất quán: ${String(error?.message || error)}`);
-    }
-    const activeSheetKeys = scope?.activeSheetKeys ? new Set(scope.activeSheetKeys) : undefined;
-    const current = freezeRuntimeSchemaFromData_ACU(currentData, activeSheetKeys);
-    if (!current || current.digest !== frozenDigest) {
-      throw new SqlRuntimeSchemaStaleError_ACU(
-        'SQLite runtime schema đã thay đổi trong lúc chờ yêu cầu AI, không khớp schema đã đóng băng trước yêu cầu, đã chặn lần ghi này (không có mutation nào). Hãy điền bảng lại lượt này.',
-      );
     }
   }
 

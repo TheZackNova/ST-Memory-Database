@@ -32,7 +32,7 @@ vi.mock('../../../src/service/vector/summary-vector-index-state-service', () => 
   getLatestSummaryVectorIndexSnapshotState_ACU: () => h.snapshot,
 }));
 vi.mock('../../../src/service/vector/vector-memory-config', () => ({
-  validateSummaryVectorIndexConfig_ACU: () => ({ valid: h.configValid, errors: h.configValid ? [] : ['缺少 embeddingEndpoint'] }),
+  validateSummaryVectorIndexConfig_ACU: () => ({ valid: h.configValid, errors: h.configValid ? [] : ['Thiếu embeddingEndpoint'] }),
 }));
 vi.mock('../../../src/data/repositories/profile-repo', () => ({
   get globalMeta_ACU() { return h.globalMeta; },
@@ -61,11 +61,11 @@ describe('summary vector index UI recovery', () => {
   });
 
   it('失效指针删除后登记进度任务并走立即构建的普通重建入口', async () => {
-    await processSummaryVectorIndexBeforeGenerationWithUI_ACU({ userInput: '继续', source: 'test' });
+    await processSummaryVectorIndexBeforeGenerationWithUI_ACU({ userInput: 'Tiếp tục', source: 'test' });
 
     expect(h.rebuild).toHaveBeenCalledTimes(1);
     expect(h.beginTask).toHaveBeenCalledWith('Chỉ mục giao hỏa', { detail: 'Đang dựng lại snapshot chỉ mục giao hỏa...' });
-    expect(h.toast).toHaveBeenCalledWith('success', 'Dựng lại snapshot chỉ mục giao hỏa hoàn tất: 6 hàng, 3 chunk.', expect.any(Object));
+    expect(h.toast).toHaveBeenCalledWith('success', 'Dựng lại snapshot chỉ mục giao hỏa hoàn tất: 6 hàng, 3 phân đoạn.', expect.any(Object));
     expect(h.taskEnd).toHaveBeenCalledTimes(2);
   });
 
@@ -73,7 +73,7 @@ describe('summary vector index UI recovery', () => {
     const pending = deferred<any>();
     h.rebuild.mockReturnValue(pending.promise);
 
-    const operation = processSummaryVectorIndexBeforeGenerationWithUI_ACU({ userInput: '继续', source: 'test' });
+    const operation = processSummaryVectorIndexBeforeGenerationWithUI_ACU({ userInput: 'Tiếp tục', source: 'test' });
     await Promise.resolve();
     await Promise.resolve();
 
@@ -90,7 +90,7 @@ describe('summary vector index UI recovery', () => {
   it('身份无效快照已安全删除时同样触发一次普通重建', async () => {
     h.process.mockResolvedValue({ success: false, skipped: true, reason: 'embedding_identity_changed_rebuild_required' });
 
-    await processSummaryVectorIndexBeforeGenerationWithUI_ACU({ userInput: '继续', source: 'test' });
+    await processSummaryVectorIndexBeforeGenerationWithUI_ACU({ userInput: 'Tiếp tục', source: 'test' });
 
     expect(h.rebuild).toHaveBeenCalledTimes(1);
   });
@@ -98,7 +98,7 @@ describe('summary vector index UI recovery', () => {
   it('缓存预热返回身份无效重建原因时识别为立即构建入口', async () => {
     h.process.mockResolvedValue({ success: false, skipped: true, reason: 'legacy_vector_scheme_rebuild_required' });
 
-    await processSummaryVectorIndexBeforeGenerationWithUI_ACU({ userInput: '继续', source: 'test' });
+    await processSummaryVectorIndexBeforeGenerationWithUI_ACU({ userInput: 'Tiếp tục', source: 'test' });
 
     expect(h.rebuild).toHaveBeenCalledTimes(1);
   });
@@ -106,7 +106,7 @@ describe('summary vector index UI recovery', () => {
   it('运行时发现实时纪要表漂移时走立即构建普通重建入口', async () => {
     h.process.mockResolvedValue({ success: false, skipped: true, reason: 'embedding_identity_changed_rebuild_required' });
 
-    await processSummaryVectorIndexBeforeGenerationWithUI_ACU({ userInput: '继续', source: 'test' });
+    await processSummaryVectorIndexBeforeGenerationWithUI_ACU({ userInput: 'Tiếp tục', source: 'test' });
 
     expect(h.rebuild).toHaveBeenCalledTimes(1);
   });
@@ -114,7 +114,7 @@ describe('summary vector index UI recovery', () => {
   it('普通跳过原因不触发重建', async () => {
     h.process.mockResolvedValue({ success: false, skipped: true, reason: 'below_min_rows' });
 
-    await processSummaryVectorIndexBeforeGenerationWithUI_ACU({ userInput: '继续', source: 'test' });
+    await processSummaryVectorIndexBeforeGenerationWithUI_ACU({ userInput: 'Tiếp tục', source: 'test' });
 
     expect(h.rebuild).not.toHaveBeenCalled();
     expect(h.toastError).not.toHaveBeenCalled();
@@ -127,11 +127,11 @@ describe('summary vector index UI recovery', () => {
       error: 'Embedding 请求失败 403: insufficient balance',
     });
 
-    await processSummaryVectorIndexBeforeGenerationWithUI_ACU({ userInput: '继续', source: 'test' });
+    await processSummaryVectorIndexBeforeGenerationWithUI_ACU({ userInput: 'Tiếp tục', source: 'test' });
 
     expect(h.toastError).toHaveBeenCalledWith(
-      expect.stringContaining('embedding_failed'),
-      { muteable: false },
+      expect.stringContaining('Gọi API vector hóa (Embedding) thất bại'),
+      { muteable: false, code: 'embedding_failed' },
     );
     expect(h.toastError.mock.calls[0][0]).toContain('insufficient balance');
     expect(h.rebuild).not.toHaveBeenCalled();
@@ -142,11 +142,11 @@ describe('summary vector index UI recovery', () => {
       .mockResolvedValueOnce({ success: false, skipped: true, reason: 'legacy_vector_scheme_rebuild_required' })
       .mockResolvedValueOnce({ success: true, injectedCount: 42, keywordCount: 3 });
 
-    const result = await processSummaryVectorIndexBeforeGenerationWithUI_ACU({ userInput: '继续', source: 'test' });
+    const result = await processSummaryVectorIndexBeforeGenerationWithUI_ACU({ userInput: 'Tiếp tục', source: 'test' });
 
     expect(h.rebuild).toHaveBeenCalledTimes(1);
     expect(h.process).toHaveBeenCalledTimes(2);
-    expect(h.process.mock.calls[1][0]).toMatchObject({ userInput: '继续', source: 'test', bypassDedupe: true });
+    expect(h.process.mock.calls[1][0]).toMatchObject({ userInput: 'Tiếp tục', source: 'test', bypassDedupe: true });
     expect(result).toMatchObject({ success: true, injectedCount: 42 });
     expect(h.toast).toHaveBeenCalledWith('success', expect.stringContaining('Đã dựng lại chỉ mục giao hỏa và hoàn tất truy hồi'), 'Truy hồi giao hỏa hoàn tất', expect.any(Object));
   });
@@ -155,7 +155,7 @@ describe('summary vector index UI recovery', () => {
     h.process.mockResolvedValue({ success: false, skipped: true, reason: 'legacy_vector_scheme_rebuild_required' });
     h.rebuild.mockResolvedValue({ success: true, skipped: true, indexedRowCount: 0, chunkCount: 0, errors: [] });
 
-    const result = await processSummaryVectorIndexBeforeGenerationWithUI_ACU({ userInput: '继续', source: 'test' });
+    const result = await processSummaryVectorIndexBeforeGenerationWithUI_ACU({ userInput: 'Tiếp tục', source: 'test' });
 
     expect(h.process).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ reason: 'legacy_vector_scheme_rebuild_required' });
@@ -167,7 +167,7 @@ describe('summary vector index UI recovery', () => {
     h.rebuild.mockImplementationOnce(() => { started.resolve(); return pending.promise; });
     const assertActive = vi.fn(() => controller.signal.throwIfAborted());
     const operation = processSummaryVectorIndexBeforeGenerationWithUI_ACU({
-      userInput: '继续', source: 'test', signal: controller.signal, assertActive,
+      userInput: 'Tiếp tục', source: 'test', signal: controller.signal, assertActive,
     });
     const rejected = expect(operation).rejects.toMatchObject({ name: 'AbortError' });
     await started.promise;

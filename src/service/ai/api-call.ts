@@ -6,9 +6,11 @@ import { handleApiResponse_ACU, extractAiUsageMetadata_ACU, type AiUsageMetadata
 import { readFetchChatTurn_ACU, chatTurnFromJson_ACU, type AiChatTurn_ACU, type AiNativeToolDefinition_ACU } from './native-tool';
 export type { AiUsageMetadata_ACU };
 import { settings_ACU } from '../runtime/state-manager';
-import { isGenerateRawAvailable_ACU, generateRaw_ACU, sendConnectionManagerRequest_ACU, getHostRequestHeaders_ACU, getConnectionManagerProfiles_ACU, triggerSlash_ACU } from '../../data/gateways/ai-gateway';
+import { isGenerateRawAvailable_ACU, generateRaw_ACU, sendConnectionManagerRequest_ACU, getHostRequestHeaders_ACU, getConnectionManagerProfiles_ACU, triggerSlash_ACU, triggerSlashBypassTakeover_ACU } from '../../data/gateways/ai-gateway';
 import { sendCustomApiRequest_ACU } from './custom-api-transport';
+import { presetContextToolArgs_ACU, presetContextToolOptions_ACU } from '../../data/gateways/context-tool-transport';
 import { withApiRequestTimeout_ACU } from './api-request-timeout';
+import { throwIfAborted_ACU } from '../../shared/abort-signal';
 import { isConnectionProfileChatCompletion_ACU, isMainApiChatCompletionAvailable_ACU, readMainApiChatCompletionRouting_ACU, sendMainApiChatCompletionRequest_ACU, sendProfileChatCompletionRequest_ACU } from '../../data/gateways/ai-gateway';
 import { logDebug_ACU, logWarn_ACU } from '../../shared/utils';
 import { isTauriTavernHost_ACU } from '../../shared/host-detect';
@@ -27,11 +29,13 @@ export interface CustomIncludeBodyDiagnostic_ACU {
 /** HTTP failure from the host chat-completions bridge. Keeps status available to retry owners. */
 export class AgentApiHttpError_ACU extends Error {
   readonly status: number;
+  readonly providerBody?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, providerBody?: string) {
     super(message);
     this.name = 'AgentApiHttpError_ACU';
     this.status = status;
+    if (providerBody) this.providerBody = providerBody;
   }
 }
 
@@ -58,18 +62,44 @@ export function requireResolvedApiPreset_ACU(presetName: string, config: { resol
   throw new ApiPresetUnresolvedError_ACU(name);
 }
 
-/** Only transient request failures are safe to retry. Response-content validation stays with callers. */
+/** 连接层瞬时故障的错误码（Node / undici / 宿主转发会带出）。 */
+const RETRYABLE_NETWORK_CODES_ACU = /^(?:ECONNREFUSED|ECONNRESET|ECONNABORTED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH|ENETDOWN|UND_ERR_[A-Z_]+)$/;
+/** 报错文本里的瞬时网络失败特征；浏览器 fetch 失败只给 TypeError + 这类文本。 */
+const RETRYABLE_NETWORK_TEXT_ACU = /failed to fetch|fetch failed|load failed|networkerror|network ?error|net::err_|\btimeout\b|timed out|connection reset|socket hang up|other side closed|\bterminated\b|\boffline\b|econnrefused|econnreset|econnaborted|enotfound|eai_again|etimedout|epipe|ehostunreach|enetunreach/i;
+
+function readErrorCode_ACU(value: unknown): string {
+  if (!value || typeof value !== 'object') return '';
+  const code = (value as { code?: unknown }).code;
+  return typeof code === 'string' ? code.toUpperCase() : '';
+}
+
+function extractHttpStatusFromText_ACU(text: string): number | null {
+  if (!text) return null;
+  const match = text.match(/\bHTTP\s+(\d{3})\b/i)
+    || text.match(/API\s*请求失败[:：]\s*(\d{3})\b/);
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) && parsed >= 100 && parsed <= 599 ? parsed : null;
+}
+
+/**
+ * 只有瞬时请求失败才可重试；响应内容校验仍由调用方负责。
+ * TypeError 只在带网络失败特征时才算瞬时故障——`x is not a function` 这类程序错误重试也不会好。
+ */
 export function isRetryableAiRequestError_ACU(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
-  const candidate = error as { name?: unknown; message?: unknown; status?: unknown };
+  const candidate = error as { name?: unknown; message?: unknown; status?: unknown; cause?: unknown };
   const name = String(candidate.name || '');
-  const message = String(candidate.message || '');
   const status = Number(candidate.status);
   if (name === 'AbortError') return false;
   if (Number.isFinite(status)) return status === 429 || (status >= 500 && status <= 599);
+  const messageText = String(candidate.message || '');
+  const extractedStatus = extractHttpStatusFromText_ACU(messageText);
+  if (extractedStatus !== null) return extractedStatus === 429 || (extractedStatus >= 500 && extractedStatus <= 599);
   if (name === 'TimeoutError') return true;
-  if (error instanceof TypeError) return true;
-  return /(?:timeout|timed out|network(?:\s+error)?|connection reset|socket hang up)/i.test(message);
+  if (RETRYABLE_NETWORK_CODES_ACU.test(readErrorCode_ACU(error)) || RETRYABLE_NETWORK_CODES_ACU.test(readErrorCode_ACU(candidate.cause))) return true;
+  const cause = candidate.cause && typeof candidate.cause === 'object' ? String((candidate.cause as { message?: unknown }).message || '') : '';
+  return RETRYABLE_NETWORK_TEXT_ACU.test(`${messageText} ${cause}`);
 }
 
 function isRecord_ACU(value: unknown): value is Record<string, unknown> {
@@ -207,7 +237,7 @@ export function buildCustomApiRequestBody_ACU(
     /** 流式请求时注入 stream_options.include_usage，让流末尾下发 usage 统计 chunk。非流式请求忽略。 */
     includeStreamUsage?: boolean;
     /**
-     * 注入上游请求体的 response_format（如严格 JSON 填表的 json_schema）。
+     * 注入上游请求体的 response_format（如 json_schema / json_object）。
      * JSON 是 YAML 的子集，序列化为单行后走 custom_include_body 合并进上游请求体；
      * 后端不支持时用户可通过 excludeBodyParams 填 response_format 剔除。
      */
@@ -262,7 +292,7 @@ export function buildCustomApiRequestBody_ACU(
   // 背景：此前写死 'strict'，酒馆后端会把提示词中部的 system 消息强制改成 user
   // （prompt-converters.js mergeMessages strict 模式），导致剧情推进等自定义
   // 提示词组里用户指定的 SYSTEM 段在发送时丢失角色。
-  // 现在：默认 'strict'（与历史行为兼容）；预设选择具体值则透传；
+  // 现在：默认 merge；预设选择具体语义值时透传；
   // 显式选择「未选择」（''）时不携带该字段，后端原样透传消息，
   // 完整保留用户配置的 system/user/assistant 结构。
   // 带原生工具时必须改用 *_tools 变体。strict/merge/semi/single 会删除 tool_calls、
@@ -378,7 +408,7 @@ export async function callApiWithPlotPreset_ACU(messages: any[], presetName?: st
     if (transport !== 'custom') {
       if (transport === 'main-chat-completion') {
         // Chat Completion 主连接直发生成端点，避开 generateRaw 经过的第三方脚本 fetch 包装。
-        return await callMainApiChatCompletionText_ACU(messages, abortSignal);
+        return await callMainApiChatCompletionText_ACU(messages, abortSignal, undefined, effectiveApiConfig);
       }
       logDebug_ACU('[剧情推进] 通过酒馆主API发送请求（流式传输）...');
       if (!isGenerateRawAvailable_ACU()) {
@@ -434,7 +464,7 @@ export async function callApi_ACU(messages: any[], apiSettings: any, abortSignal
       // 使用主API或酒馆预设（流式传输）
       if (transport === 'main-chat-completion') {
         // Chat Completion 主连接直发生成端点，避开 generateRaw 经过的第三方脚本 fetch 包装。
-        return await callMainApiChatCompletionText_ACU(messages, abortSignal);
+        return await callMainApiChatCompletionText_ACU(messages, abortSignal, undefined, effectiveApiConfig);
       }
       logDebug_ACU('[剧情推进] 通过酒馆主API发送请求（流式传输）...');
       if (!isGenerateRawAvailable_ACU()) {
@@ -489,10 +519,75 @@ export function getApiConfigByPreset_ACU(presetName: string) {
 }
 
 
-/** 错误正文沿原消费路径记录；读取失败不替换既有 HTTP 异常及重试分类。 */
+const HTTP_ERROR_BODY_SUMMARY_LIMIT_ACU = 300;
+
+function sanitizeErrorBodyText_ACU(raw: string): string {
+  const cleaned = raw
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.length > HTTP_ERROR_BODY_SUMMARY_LIMIT_ACU
+    ? `${cleaned.slice(0, HTTP_ERROR_BODY_SUMMARY_LIMIT_ACU)}…`
+    : cleaned;
+}
+
+function extractHttpErrorBodySummary_ACU(rawText: string): string {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return '';
+
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object') {
+      const errObj = (parsed as any).error;
+      if (errObj && typeof errObj === 'object') {
+        const meta: string[] = [];
+        const errType = errObj.type ?? errObj.status;
+        if (typeof errType === 'string' || typeof errType === 'number') meta.push(`type=${errType}`);
+        if (typeof errObj.code === 'string' || typeof errObj.code === 'number') meta.push(`code=${errObj.code}`);
+        const errMsg = typeof errObj.message === 'string' ? errObj.message.trim() : '';
+        const combined = `${meta.length ? `[${meta.join(', ')}] ` : ''}${errMsg}`.trim();
+        if (combined) return sanitizeErrorBodyText_ACU(combined);
+      } else if (typeof errObj === 'string' && errObj.trim()) {
+        return sanitizeErrorBodyText_ACU(errObj);
+      }
+      if (typeof (parsed as any).message === 'string' && (parsed as any).message.trim()) {
+        return sanitizeErrorBodyText_ACU((parsed as any).message);
+      }
+      if (typeof (parsed as any).detail === 'string' && (parsed as any).detail.trim()) {
+        return sanitizeErrorBodyText_ACU((parsed as any).detail);
+      }
+    }
+  } catch {
+    // 非 JSON 响应体，按纯文本/HTML 摘要处理
+  }
+
+  if (/<(?:!doctype|html|head|body|title)\b/i.test(trimmed)) {
+    const titleMatch = trimmed.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    if (titleMatch?.[1]?.trim()) {
+      return sanitizeErrorBodyText_ACU(`HTML: ${titleMatch[1]}`);
+    }
+    const stripped = trimmed
+      .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ')
+      .replace(/<[^>]*>/g, ' ');
+    return sanitizeErrorBodyText_ACU(stripped);
+  }
+
+  return sanitizeErrorBodyText_ACU(trimmed);
+}
+
+/** 错误正文沿原消费路径提取脱敏摘要；读取失败不替换既有 HTTP 异常及重试分类。 */
 async function throwApiHttpError_ACU(response: Response): Promise<never> {
-    try { await response.text(); } catch { /* 读取诊断由传输日志保留，仍抛原 HTTP 分类。 */ }
-    throw new AgentApiHttpError_ACU(response.status, `API 请求失败: ${response.status}`);
+    let rawText = '';
+    try {
+      rawText = await response.text();
+    } catch {
+      /* 读取诊断由传输日志保留，仍抛原 HTTP 分类。 */
+    }
+    const summary = extractHttpErrorBodySummary_ACU(rawText);
+    const message = summary
+      ? `API 请求失败: ${response.status} — ${summary}`
+      : `API 请求失败: ${response.status}`;
+    throw new AgentApiHttpError_ACU(response.status, message, summary || undefined);
 }
 
 export async function callCustomOpenAI_ACU_Direct(messages: any[]) {
@@ -556,7 +651,7 @@ export async function callAIWithPreset_ACU(messages: any[], presetName: string =
         const directProfile = getConnectionManagerProfiles_ACU().find(item => item.id === profileId);
         if (directProfile && isConnectionProfileChatCompletion_ACU(directProfile)) {
             // Chat Completion 预设直发生成端点：宿主连接管理器经被第三方脚本包装的全局 fetch 发送。
-            const raw = await runWithTavernProfile_ACU(profileId, target => sendProfileChatCompletionRequest_ACU(target, toWireMessages_ACU(messages), maxTokens, {}, signal));
+            const raw = await runWithTavernProfile_ACU(profileId, target => sendProfileChatCompletionRequest_ACU(target, toWireMessages_ACU(messages), maxTokens, {}, signal, ...presetContextToolArgs_ACU(effectiveApiConfig)));
             assertNotAborted_ACU(signal);
             const directContent = chatTurnFromJson_ACU(raw).turn.content;
             return directContent ? directContent : null;
@@ -576,7 +671,7 @@ export async function callAIWithPreset_ACU(messages: any[], presetName: string =
     if (effectiveApiConfig.useMainApi) {
         if (isMainApiChatCompletionAvailable_ACU()) {
             // Chat Completion 主连接直发生成端点，避开 generateRaw 经过的第三方脚本 fetch 包装。
-            const directText = await callMainApiChatCompletionText_ACU(messages, signal, maxTokens);
+            const directText = await callMainApiChatCompletionText_ACU(messages, signal, maxTokens, effectiveApiConfig);
             return directText || null;
         }
         if (!isGenerateRawAvailable_ACU()) {
@@ -689,9 +784,9 @@ async function runWithTavernProfile_ACU<T>(profileId: string, action: (profile: 
         } finally {
             if (needSwitch) {
                 try {
-                    const current = await triggerSlash_ACU('/profile');
+                    const current = await triggerSlashBypassTakeover_ACU('/profile');
                     if (current !== originalProfile) {
-                        await triggerSlash_ACU(`/profile await=true "${originalProfile.replace(/"/g, '\\"')}"`);
+                        await triggerSlashBypassTakeover_ACU(`/profile await=true "${originalProfile.replace(/"/g, '\\"')}"`);
                     }
                 } catch (restoreError) {
                     logWarn_ACU('恢复原酒馆连接预设失败:', restoreError);
@@ -714,6 +809,9 @@ export async function callAIWithResolvedPreset_ACU(
     if (!Array.isArray(messages) || messages.length === 0) {
         throw new Error('Tin nhắn AI nội bộ phải là mảng không rỗng.');
     }
+    // 活渠道只在请求入口取值；超时、路由与请求体共用本次副本，异步等待期间不再漂移。
+    resolved = { ...resolved };
+    resolved.apiConfig = { ...resolved.apiConfig };
     return withApiRequestTimeout_ACU(resolved.apiConfig, signal, async (signal) => {
     const reportUsage = (raw: unknown): void => {
         if (!lifecycle?.onUsage) return;
@@ -746,7 +844,7 @@ export async function callAIWithResolvedPreset_ACU(
             // 宿主连接管理器经被第三方脚本包装的全局 fetch 发送；Chat Completion 预设改为直发生成端点。
             const raw = await runWithTavernProfile_ACU(resolved.tavernProfile, target => {
                 if (extras?.requireDirectTransport) assertResolvedPresetDirectTransport_ACU(resolved);
-                return sendProfileChatCompletionRequest_ACU(target, wireMessages, maxTokens, extras?.generationParameters ?? {}, signal, directOptions);
+                return sendProfileChatCompletionRequest_ACU(target, wireMessages, maxTokens, extras?.generationParameters ?? {}, signal, presetContextToolOptions_ACU(resolved.apiConfig, directOptions));
             });
             assertNotAborted_ACU(signal);
             const parsed = chatTurnFromJson_ACU(raw);
@@ -763,7 +861,7 @@ export async function callAIWithResolvedPreset_ACU(
     if (resolved.apiConfig.useMainApi) {
         if (isMainApiChatCompletionAvailable_ACU()) {
             // Chat Completion 主连接直发生成端点，避开 generateRaw 经过的脚本 fetch 包装。
-            const raw = await sendMainApiChatCompletionRequest_ACU(wireMessages, { ...extras?.generationParameters, max_tokens: maxTokens }, signal, directOptions);
+            const raw = await sendMainApiChatCompletionRequest_ACU(wireMessages, { ...extras?.generationParameters, max_tokens: maxTokens }, signal, presetContextToolOptions_ACU(resolved.apiConfig, directOptions));
             assertNotAborted_ACU(signal);
             const parsed = chatTurnFromJson_ACU(raw);
             reportUsage(parsed.usage ?? raw?.usage);
@@ -847,10 +945,11 @@ function toWireMessages_ACU(messages: any[]): any[] {
  * @param messages 消息序列
  * @param signal 中止信号
  * @param maxTokens 最大输出 token；省略时沿用主连接设置
+ * @param config 本次请求所用 API 预设的 apiConfig；关闭「API工具调用」时不做上下文工具化
  * @returns 去首尾空白的回复正文，可能为空串
  */
-export async function callMainApiChatCompletionText_ACU(messages: any[], signal?: AbortSignal | null, maxTokens?: number): Promise<string> {
-    const raw = await sendMainApiChatCompletionRequest_ACU(toWireMessages_ACU(messages), maxTokens === undefined ? {} : { max_tokens: maxTokens }, signal);
+export async function callMainApiChatCompletionText_ACU(messages: any[], signal?: AbortSignal | null, maxTokens?: number, config?: { contextToolTransportEnabled?: boolean } | null): Promise<string> {
+    const raw = await sendMainApiChatCompletionRequest_ACU(toWireMessages_ACU(messages), maxTokens === undefined ? {} : { max_tokens: maxTokens }, signal, ...presetContextToolArgs_ACU(config));
     assertNotAborted_ACU(signal);
     const content = chatTurnFromJson_ACU(raw).turn.content;
     return typeof content === 'string' ? content.trim() : '';
@@ -865,6 +964,9 @@ export async function callAIChatTurn_ACU(
     extras?: ResolvedPresetCallExtras_ACU,
 ): Promise<AiChatTurn_ACU> {
     if (!Array.isArray(messages) || messages.length === 0) throw new Error('Tin nhắn AI nội bộ phải là mảng không rỗng.');
+    // 与文本请求一致：一次调用使用同一份渠道配置，下一次调用再读取最新预设。
+    resolved = { ...resolved };
+    resolved.apiConfig = { ...resolved.apiConfig };
     return withApiRequestTimeout_ACU(resolved.apiConfig, signal, async (signal) => {
     const reportUsage = (raw: unknown): void => {
         if (!lifecycle?.onUsage) return;
@@ -884,7 +986,7 @@ export async function callAIChatTurn_ACU(
             const overridePayload = hasNativeToolTraffic
                 ? buildHostNativeToolOverridePayload_ACU(extras?.tools, String(profile['prompt-post-processing'] ?? ''))
                 : {};
-            const raw = await runWithTavernProfile_ACU(resolved.tavernProfile, target => sendProfileChatCompletionRequest_ACU(target, toWireMessages_ACU(messages), maxTokens, overridePayload, signal));
+            const raw = await runWithTavernProfile_ACU(resolved.tavernProfile, target => sendProfileChatCompletionRequest_ACU(target, toWireMessages_ACU(messages), maxTokens, overridePayload, signal, ...presetContextToolArgs_ACU(resolved.apiConfig)));
             assertNotAborted_ACU(signal);
             const parsed = chatTurnFromJson_ACU(raw);
             reportUsage(parsed.usage ?? raw?.usage);
@@ -908,7 +1010,7 @@ export async function callAIChatTurn_ACU(
                 ...(hasNativeToolTraffic ? buildHostNativeToolOverridePayload_ACU(extras?.tools, routing.postProcessing) : {}),
                 max_tokens: maxTokens,
             };
-            const raw = await sendMainApiChatCompletionRequest_ACU(toWireMessages_ACU(messages), overridePayload, signal);
+            const raw = await sendMainApiChatCompletionRequest_ACU(toWireMessages_ACU(messages), overridePayload, signal, ...presetContextToolArgs_ACU(resolved.apiConfig));
             assertNotAborted_ACU(signal);
             const parsed = chatTurnFromJson_ACU(raw);
             reportUsage(parsed.usage ?? raw?.usage);
@@ -945,13 +1047,11 @@ export async function callAIChatTurn_ACU(
 }
 
 /**
- * 若 signal 已 abort 则抛出 AbortError，用于宿主 gateway 调用（无法强制中断）返回后立即检查。
+ * 若 signal 已 abort 则透传原始中止原因（含 TimeoutError），用于宿主 gateway 调用（无法强制中断）返回后立即检查。
  */
 function assertNotAborted_ACU(signal?: AbortSignal | null): void {
   if (signal?.aborted) {
-    const err = new Error('请求已取消');
-    (err as any).name = 'AbortError';
-    throw err;
+    throwIfAborted_ACU(signal);
   }
 }
 

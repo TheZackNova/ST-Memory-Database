@@ -11,7 +11,7 @@ export interface TemplateRecoveryGuardResult_ACU {
 function buildTemplateRecoveryConfirmMessage_ACU(action: TemplateRecoveryGuardAction_ACU, error?: string): string {
   const actionText = action === 'save-template' ? 'lưu thay đổi mẫu của cuộc trò chuyện lần này' : 'chuyển và lưu mẫu của cuộc trò chuyện hiện tại';
   const detail = error ? `\n\nLỗi khôi phục tầng dưới: ${error}` : '';
-  return `Không thể xác nhận lịch sử cuộc trò chuyện hiện tại có thể khôi phục an toàn; đã giữ lại dữ liệu cục bộ của mã hiện tại, việc ${actionText} đã bị hủy. Vui lòng chẩn đoán và hoàn tất hội tụ khôi phục trong Quản lý dữ liệu trước, hoặc sao lưu/xuất cuộc trò chuyện rồi mới điều tra lỗi khôi phục.${detail}`;
+  return `Không xác nhận được lịch sử trò chuyện hiện tại có thể khôi phục an toàn; đã giữ dữ liệu cục bộ của định danh hiện tại, ${actionText} đã bị hủy. Hãy vào「Quản lý dữ liệu」→「Chẩn đoán khôi phục dữ liệu V2」hoàn tất hội tụ khôi phục trước, hoặc sao lưu/xuất cuộc trò chuyện rồi kiểm tra lỗi khôi phục.${detail}`;
 }
 
 export async function ensureTemplateRecoveryOrDeleteCurrentIsolationData_ACU(

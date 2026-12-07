@@ -1,4 +1,5 @@
 import { getChatArray_ACU, saveChatToHostStrict_ACU } from '../../data/gateways/chat-gateway';
+import { applyNativeSwipeStatePatches_ACU, planNativeSwipeStateReconcileForWrite_ACU } from './native-swipe-archive';
 import { cloneIsolatedData_ACU, readIsolatedTagData_ACU } from '../../data/repositories/chat-message-data-repo';
 import type { TableDataObject_ACU } from '../../shared/models/table-data';
 import { currentChatFileIdentifier_ACU, getCurrentIsolationKey_ACU } from '../runtime/state-manager';
@@ -21,10 +22,65 @@ import {
 } from './storage-frame-v2-replay';
 import type { TableMutationOperationV2_ACU, TablePatchV2_ACU, TableStorageFrameV2_ACU, TableV2RecoveryBackup_ACU } from './storage-frame-v2-types';
 import { runTableWriteTransaction_ACU } from './table-write-transaction';
+import { frameHasSheetTimelineArtifacts_ACU } from './storage-frame-v2-sheet-events';
 
 type RecoveryKind_ACU = 'repaired_full_checkpoint' | 'confirmed_orphan_data_replace' | 'temporary_sheet_anchor_convergence' | 'redundant_full_checkpoint_convergence' | 'restored_from_recovery_backup' | 'compat_tolerant_replay_fixation';
-export type V2RecoveryStatus_ACU = 'recoverable_repaired_checkpoint' | 'recoverable_orphan_data_replace' | 'recoverable_temporary_sheet_anchor' | 'recoverable_compat_tolerant_replay' | 'recoverable_redundant_full_checkpoint' | 'recoverable_from_recovery_backup' | 'unrecoverable_late_checkpoint_artifacts' | 'unrecoverable_no_base' | 'unrecoverable_identity_conflict' | 'unrecoverable';
+export type V2RecoveryStatus_ACU = 'healthy' | 'recoverable_repaired_checkpoint' | 'recoverable_orphan_data_replace' | 'recoverable_temporary_sheet_anchor' | 'recoverable_compat_tolerant_replay' | 'recoverable_redundant_full_checkpoint' | 'recoverable_from_recovery_backup' | 'unrecoverable_late_checkpoint_artifacts' | 'unrecoverable_no_base' | 'unrecoverable_identity_conflict' | 'unrecoverable';
 export type V2RecoveryCommitStatus_ACU = 'committed' | 'committed_postcondition_failed' | 'commit_failed_rolled_back';
+
+export interface CurrentChatRawV2FrameEntry_ACU {
+  messageIndex: number;
+  aiFloor: number;
+  storageFrame: TableStorageFrameV2_ACU;
+  recoveryBackup?: TableV2RecoveryBackup_ACU;
+  compatTransitionCheckpoint?: unknown;
+}
+
+export interface CurrentChatRawV2FramesBackup_ACU {
+  format: 'acu-v2-raw-frames-backup';
+  version: 1;
+  exportedAt: number;
+  chatIdentifier: string;
+  isolationKey: string;
+  frameCount: number;
+  frames: CurrentChatRawV2FrameEntry_ACU[];
+}
+
+/**
+ * 提交前无损导出当前聊天指定隔离域的全部原始 V2 数据帧，供用户在执行恢复或人工核对前先行备份。
+ * 纯只读操作：不修改聊天消息，不触发保存，也不依赖提交后才生成的 recoveryBackup。
+ */
+export function exportCurrentChatRawV2FramesBackup_ACU(
+  isolationKey?: string,
+  chat: any[] = getChatArray_ACU(),
+): CurrentChatRawV2FramesBackup_ACU {
+  const resolvedIsolationKey = isolationKey ?? getCurrentIsolationKey_ACU();
+  const frames: CurrentChatRawV2FrameEntry_ACU[] = [];
+  if (Array.isArray(chat)) {
+    for (let messageIndex = 0; messageIndex < chat.length; messageIndex += 1) {
+      const message = chat[messageIndex];
+      if (!message || message.is_user) continue;
+      const tagData = readIsolatedTagData_ACU(message, resolvedIsolationKey) as Record<string, any> | null;
+      if (!isV2TagData_ACU(tagData)) continue;
+      frames.push({
+        messageIndex,
+        aiFloor: countAiFloorInChat_ACU(chat, messageIndex),
+        storageFrame: clone_ACU(tagData.storageFrame),
+        ...(tagData.recoveryBackup ? { recoveryBackup: clone_ACU(tagData.recoveryBackup) } : {}),
+        ...(tagData.compatTransitionCheckpoint ? { compatTransitionCheckpoint: clone_ACU(tagData.compatTransitionCheckpoint) } : {}),
+      });
+    }
+  }
+  return {
+    format: 'acu-v2-raw-frames-backup',
+    version: 1,
+    exportedAt: Date.now(),
+    chatIdentifier: String(currentChatFileIdentifier_ACU || '').trim(),
+    isolationKey: resolvedIsolationKey,
+    frameCount: frames.length,
+    frames,
+  };
+}
 
 export interface V2RecoveryCommitResult_ACU {
   status: V2RecoveryCommitStatus_ACU;
@@ -113,6 +169,7 @@ function getFrames_ACU(chat: any[], isolationKey: string): Array<{ messageIndex:
 function hasReplayArtifactsAfterCheckpoint_ACU(frame: TableStorageFrameV2_ACU): boolean {
   return (frame.logEntries?.length || 0) > 0
     || Object.keys(frame.perSheetCheckpoints || {}).length > 0
+    || frameHasSheetTimelineArtifacts_ACU(frame)
     || !!frame.manualRefillProgress;
 }
 function hasAnyReplayArtifacts_ACU(frame: TableStorageFrameV2_ACU): boolean {
@@ -121,6 +178,7 @@ function hasAnyReplayArtifacts_ACU(frame: TableStorageFrameV2_ACU): boolean {
 function hasV2ReplayArtifact_ACU(frame: TableStorageFrameV2_ACU): boolean {
   return (frame.logEntries?.length || 0) > 0
     || Object.keys(frame.perSheetCheckpoints || {}).length > 0
+    || frameHasSheetTimelineArtifacts_ACU(frame)
     || frame.manualRefillProgress !== undefined
     || (frame.headRevision !== undefined && frame.headRevision !== null);
 }
@@ -143,7 +201,7 @@ function findLateCheckpointWithSuffixArtifacts_ACU(
   return suffix ? { checkpointMessageIndex: checkpoint.messageIndex, suffixMessageIndex: suffix.messageIndex } : null;
 }
 function isIsolatedDataReplaceFrame_ACU(frame: TableStorageFrameV2_ACU): boolean {
-  if (Object.keys(frame.perSheetCheckpoints || {}).length > 0 || frame.manualRefillProgress) return false;
+  if (Object.keys(frame.perSheetCheckpoints || {}).length > 0 || frameHasSheetTimelineArtifacts_ACU(frame) || frame.manualRefillProgress) return false;
   if ((frame.logEntries?.length || 0) !== 1) return false;
   const entry = frame.logEntries[0];
   return !entry?.patches?.length
@@ -319,6 +377,7 @@ function buildRecoveredCandidateChat_ACU(plan: RecoveryPlan_ACU): any[] {
         headRevision: 'redundant-full-downgraded',
         logEntries: [...originalEntries, fallbackEntry],
         ...(originalFrame.perSheetCheckpoints ? { perSheetCheckpoints: clone_ACU(originalFrame.perSheetCheckpoints) } : {}),
+        ...(originalFrame.sheetTimelineEvents !== undefined ? { sheetTimelineEvents: clone_ACU(originalFrame.sheetTimelineEvents) } : {}),
         ...(originalFrame.manualRefillProgress ? { manualRefillProgress: clone_ACU(originalFrame.manualRefillProgress) } : {}),
       };
       const isolatedData = cloneIsolatedData_ACU(message);
@@ -477,8 +536,33 @@ function describeIdentityConflict_ACU(
   }
   return {
     category: 'heterogeneous_with_data',
-    detail: `Cấu trúc cột khác nhau (${headers.map((header, index) => `${collision.sheetKeys[index]}:[${header.join(', ')}]`).join(' vs ')}}) và có dữ liệu.`,
+    detail: `Cấu trúc cột khác nhau (${headers.map((header, index) => `${collision.sheetKeys[index]}:[${header.join(', ')}]`).join(' vs ')}) và có dữ liệu.`,
   };
+}
+
+function formatIdentityConflictCategoryLabel_ACU(category: IdentityConflictCategory_ACU): string {
+  switch (category) {
+    case 'empty_shell': return 'cấu trúc bảng trống';
+    case 'duplicate_structure': return 'cấu trúc bảng trùng';
+    case 'heterogeneous_with_data': return 'cấu trúc khác nhau có dữ liệu';
+    case 'ambiguous_conflict': return 'xung đột dòng cùng số';
+  }
+}
+
+function formatIdentityConflictReasonLabel_ACU(reason: PhysicalTableNameCollision_ACU['reason']): string {
+  return reason === 'homophone_distinct_names' ? 'tên bảng khác nhưng cùng pinyin' : 'một tên bảng có nhiều định danh lịch sử';
+}
+
+function formatRecoveryBackupKindLabel_ACU(kind: string | undefined): string {
+  switch (kind) {
+    case 'repaired_full_checkpoint': return 'Sao lưu trước khi sửa snapshot toàn phần';
+    case 'confirmed_orphan_data_replace': return 'Sao lưu trước khi nâng bản thay thế toàn phần mồ côi';
+    case 'temporary_sheet_anchor_convergence': return 'Sao lưu trước khi hội tụ neo bù bảng tạm';
+    case 'redundant_full_checkpoint_convergence': return 'Sao lưu trước khi hạ cấp snapshot toàn phần thừa';
+    case 'restored_from_recovery_backup': return 'Lưu giữ trước khi khôi phục sao lưu';
+    case 'compat_tolerant_replay_fixation': return 'Sao lưu trước khi cố định phát lại tương thích';
+    default: return 'Sao lưu lịch sử';
+  }
 }
 
 /**
@@ -499,7 +583,7 @@ function buildIdentityConflictSummary_ACU(
   const detail = conflicts
     .map(collision => {
       const described = describeIdentityConflict_ACU(collision, data);
-      return `Tên bảng vật lý「${collision.physicalTableName}」← ${collision.sheetNames.map((name, index) => `「${name}」(${collision.sheetKeys[index]})`).join(' / ')}; lý do=${collision.reason}; phân loại=${described.category}; ${described.detail}`;
+      return `Tên bảng「${collision.physicalTableName}」← ${collision.sheetNames.map((name, index) => `「${name}」(${collision.sheetKeys[index]})`).join(' / ')}; lý do: ${formatIdentityConflictReasonLabel_ACU(collision.reason)}; loại: ${formatIdentityConflictCategoryLabel_ACU(described.category)}; ${described.detail}`;
     })
     .join('; ');
   return {
@@ -508,12 +592,12 @@ function buildIdentityConflictSummary_ACU(
     sourceMessageIndex,
     affectedSheetKeys: [...new Set(conflicts.flatMap(collision => collision.sheetKeys))],
     requiresConfirmation: false,
-    message: `Phát hiện ${conflicts.length} nhóm xung đột tên bảng vật lý (song danh tính): ${detail} Khi cùng một tên bảng chuẩn được giữ lại cho nhiều sheetKey, cần hoàn tất gộp danh tính trước (identity_merge_failed); các bảng khác nhau trùng tên pinyin cần người dùng đổi tên. Đã từ chối khôi phục tự động.`,
+    message: `Phát hiện ${conflicts.length} nhóm xung đột tên bảng: ${detail}. Khi một tên bảng có nhiều định danh lịch sử, cần hoàn tất gộp danh tính trước; các bảng khác tên nhưng cùng pinyin cần đổi tên một bảng. Đã từ chối khôi phục tự động.`,
   };
 }
 async function diagnoseV2Recovery_ACU(chat: any[], isolationKey: string): Promise<V2RecoveryDiagnosis_ACU> {
   const frames = getFrames_ACU(chat, isolationKey);
-  if (frames.length === 0) return { summary: { status: 'unrecoverable_no_base', isolationKey, requiresConfirmation: false, message: 'Định danh cô lập hiện tại không có V2 storage frame.' } };
+  if (frames.length === 0) return { summary: { status: 'unrecoverable_no_base', isolationKey, requiresConfirmation: false, message: 'Không có khung dữ liệu lịch sử V2 dưới định danh cô lập hiện tại.' } };
   const latestFull = [...frames].reverse().find(item => item.frame.checkpoint?.kind === 'full');
   if (latestFull?.frame.checkpoint) {
     // 单根不变量：同一隔离键下同一时刻只能存在一个 full checkpoint。
@@ -538,7 +622,7 @@ async function diagnoseV2Recovery_ACU(chat: any[], isolationKey: string): Promis
         sourceMessageIndex: rootIndex,
         affectedSheetKeys: [],
         requiresConfirmation: false,
-        message: `Phát hiện ${fullCheckpoints.length} full checkpoint (#${fullCheckpoints.map(item => item.messageIndex).join(', ')}); sẽ giữ cái cuối #${rootIndex} làm gốc phát lại duy nhất, các cái còn lại (#${redundantIndices.join(', ')}) được hạ cấp không mất dữ liệu thành data_replace fallback và khung gốc của từng cái được đưa vào recoveryBackup.`,
+        message: `Phát hiện ${fullCheckpoints.length} full checkpoint (#${fullCheckpoints.map(item => item.messageIndex).join(', ')}); sẽ giữ cái cuối #${rootIndex} làm gốc phát lại duy nhất, các cái còn lại (#${redundantIndices.join(', ')}) được hạ cấp không mất dữ liệu thành bản ghi thay thế toàn phần, mỗi cái đều giữ sao lưu khung dữ liệu gốc.`,
       };
       return { summary, plan: {
         ...summary,
@@ -568,7 +652,7 @@ async function diagnoseV2Recovery_ACU(chat: any[], isolationKey: string): Promis
       try {
         replay = await loadTableStateFromFramesV2Detailed_ACU(chat, isolationKey, { updateRuntimeState: false, backgroundFixation: 'skip' });
       } catch (error) {
-        return { summary: { status: 'unrecoverable', isolationKey, sourceMessageIndex: latestFull.messageIndex, requiresConfirmation: false, message: `full checkpoint tuy qua kiểm tra tĩnh nhưng phát lại đầy đủ thất bại: ${getErrorMessage_ACU(error)}` } };
+        return { summary: { status: 'unrecoverable', isolationKey, sourceMessageIndex: latestFull.messageIndex, requiresConfirmation: false, message: `Snapshot toàn phần mới nhất qua kiểm tra tĩnh nhưng phát lại đầy đủ thất bại: ${getErrorMessage_ACU(error)}` } };
       }
       // F2：Tier-1 宽容回放结果是「兼容只读」诊断，不是 temporary_sheet_anchor 模型
       //（无 compatibilityRepairs，下方 AND 门不会命中，历史会被「已通过完整性审计，
@@ -582,7 +666,7 @@ async function diagnoseV2Recovery_ACU(chat: any[], isolationKey: string): Promis
           await flushPendingCompatTransitionFixations_ACU();
           const recheck = await loadTableStateFromFramesV2Detailed_ACU(chat, isolationKey, { updateRuntimeState: false, backgroundFixation: 'skip' });
           if (recheck?.baseKind !== 'compat_tolerant_replay') {
-            return { summary: { status: 'unrecoverable', isolationKey, sourceMessageIndex: latestFull.messageIndex, requiresConfirmation: false, message: 'Kết quả phát lại tương thích khoan dung đã được cố định ngầm thành gốc chuyển tiếp, lịch sử hiện tại có thể phát lại nghiêm ngặt, không cần khôi phục.' } };
+            return { summary: { status: 'healthy', isolationKey, sourceMessageIndex: latestFull.messageIndex, requiresConfirmation: false, message: 'Kết quả phát lại tương thích khoan dung đã được cố định ngầm thành gốc chuyển tiếp, lịch sử hiện tại có thể phát lại nghiêm ngặt, không cần khôi phục.' } };
           }
           replay = recheck;
         }
@@ -590,7 +674,7 @@ async function diagnoseV2Recovery_ACU(chat: any[], isolationKey: string): Promis
         const remapDetail = identityRemaps.length > 0
           ? identityRemaps.map(remap => `${remap.fromKey}→${remap.toKey}「${remap.canonicalName}」(ghi đè ${remap.overriddenRows} hàng, gộp ${remap.appendedRows} hàng)`).join('; ')
           : 'không có';
-        const baseMessage = `Phát lại nghiêm ngặt V2 thất bại, dữ liệu hiện tại được đọc qua phát lại tương thích khoan dung Tier-1 (lỗi nghiêm ngặt: ${replay.legacyToleranceDiagnosis?.strictError || 'Lỗi không xác định'}). Dữ liệu tương thích chỉ đọc được: ghi/commit mẫu/bắt kịp sẽ bị từ chối cho tới khi hoàn tất hội tụ khôi phục. tolerances=${(replay.legacyToleranceDiagnosis?.tolerances || []).join(', ') || 'không có'}; gộp danh tính=${remapDetail}. ${identityRemaps.length > 0 ? 'Kết quả tương thích có gộp danh tính sẽ không tự động được cố định thành gốc chuyển tiếp, cần xác nhận tường minh tại đây rồi mới cố định (kết quả gộp sẽ trở thành thẩm quyền danh tính của lịch sử lưu bền).' : 'Kết quả tương thích không có gộp danh tính sẽ được cố định ngầm thành gốc chuyển tiếp khi tải; cũng có thể cố định ngay tại đây.'}`;
+        const baseMessage = `Phát lại nghiêm ngặt V2 thất bại, dữ liệu hiện tại được đọc qua phát lại tương thích khoan dung (lỗi nghiêm ngặt: ${replay.legacyToleranceDiagnosis?.strictError || 'Lỗi không xác định'}). Dữ liệu tương thích hiện chỉ đọc được: ghi, commit mẫu và bắt kịp sẽ bị chặn cho tới khi hoàn tất hội tụ khôi phục. Quy tắc tương thích đã bật: ${(replay.legacyToleranceDiagnosis?.tolerances || []).join(', ') || 'không có'}; gộp danh tính=${remapDetail}. ${identityRemaps.length > 0 ? 'Kết quả tương thích có gộp danh tính sẽ không tự động được cố định thành gốc chuyển tiếp, cần xác nhận tường minh tại đây rồi mới cố định (kết quả gộp sẽ trở thành thẩm quyền danh tính của lịch sử lưu bền).' : 'Kết quả tương thích không có gộp danh tính sẽ được cố định ngầm thành gốc chuyển tiếp khi tải; cũng có thể cố định ngay tại đây.'}`;
         const summaryBase: V2RecoverySummary_ACU = {
           status: 'recoverable_compat_tolerant_replay',
           isolationKey,
@@ -617,7 +701,7 @@ async function diagnoseV2Recovery_ACU(chat: any[], isolationKey: string): Promis
         const affectedIndices = collectCompatTransitionAffectedIndices_ACU(chat, isolationKey, fixation.placements);
         const summary: V2RecoverySummary_ACU = {
           ...summaryBase,
-          message: `${baseMessage}Phương án cố định: ghi gốc chuyển tiếp tương thích tại tầng #${placementIndices.join(', #')} (tolerances=${fixation.tolerances.join(', ') || 'không có'}; sửa danh tính hàng ${fixation.rowIdentityRepairs.length} vị trí), sau khi cố định phát lại nghiêm ngặt đã qua xác minh thăm dò; storage frame gốc sẽ không bị sửa.`,
+          message: `${baseMessage}Phương án cố định: ghi gốc chuyển tiếp tương thích tại tầng #${placementIndices.join(', #')} (quy tắc tương thích: ${fixation.tolerances.join(', ') || 'không có'}; sửa danh tính hàng ${fixation.rowIdentityRepairs.length} vị trí), sau khi cố định phát lại nghiêm ngặt đã qua xác minh; khung dữ liệu lịch sử gốc sẽ không bị sửa.`,
         };
         return { summary, plan: {
           ...summary,
@@ -664,24 +748,24 @@ async function diagnoseV2Recovery_ACU(chat: any[], isolationKey: string): Promis
             isolationKey,
             sourceMessageIndex: lateCheckpoint.checkpointMessageIndex,
             requiresConfirmation: false,
-            message: `Phát hiện checkpoint canonical ${latestFull.frame.checkpoint.reason} muộn hơn (#${lateCheckpoint.checkpointMessageIndex}) có V2 replay artifact ở cả hai phía; tự động dời lên sẽ làm đổi ngữ nghĩa phát lại phần hậu tố, đã từ chối khôi phục tự động. Hãy xuất recovery backup trước, rồi kiểm tra thủ công và chạy chẩn đoán khôi phục V2.`,
+            message: `Phát hiện full checkpoint muộn hơn (#${lateCheckpoint.checkpointMessageIndex}) có bản ghi thay đổi lịch sử ở cả hai phía; tự động dời lên sẽ làm đổi ngữ nghĩa phát lại phần hậu tố, đã từ chối khôi phục tự động. Hãy xuất sao lưu khung dữ liệu gốc của cuộc trò chuyện hiện tại và kiểm tra thủ công, rồi mới quyết định giữ checkpoint đó hay dựng lại dữ liệu thủ công.`,
           },
         };
       }
       const isTemplateFallbackRoot = latestFull.frame.checkpoint.fallbackProvenance?.kind === 'manual_refill_template_root';
       return {
         summary: {
-          status: 'unrecoverable',
+          status: 'healthy',
           isolationKey,
           sourceMessageIndex: latestFull.messageIndex,
           requiresConfirmation: false,
           message: isTemplateFallbackRoot
-            ? 'full checkpoint mới nhất là gốc tạm của mẫu điền lại thủ công có thể phát lại bình thường; không cần khôi phục tính toàn vẹn, compaction biên sau đó sẽ cố định nó thành checkpoint chính thức.'
-            : 'full checkpoint mới nhất đã qua kiểm tra tính toàn vẹn, không cần khôi phục.',
+            ? 'Snapshot toàn phần mới nhất là gốc tạm của mẫu điền lại thủ công, phát lại bình thường; không cần khôi phục toàn vẹn, bước dọn ranh giới sau sẽ cố định nó thành snapshot chính thức.'
+            : 'Snapshot toàn phần mới nhất đã qua kiểm tra toàn vẹn, không cần khôi phục.',
         },
       };
     }
-    if (!repair.candidateData) return { summary: { status: 'unrecoverable', isolationKey, sourceMessageIndex: latestFull.messageIndex, requiresConfirmation: false, message: 'full checkpoint mới nhất không thể tự động sửa mà không mất dữ liệu; hãy xuất frame gốc trước.' } };
+    if (!repair.candidateData) return { summary: { status: 'unrecoverable', isolationKey, sourceMessageIndex: latestFull.messageIndex, requiresConfirmation: false, message: 'Snapshot toàn phần mới nhất không thể tự sửa không mất mát; hãy xuất sao lưu khung dữ liệu gốc trước.' } };
     const ambiguity = findAmbiguousRowIdReference_ACU(frames, latestFull.messageIndex, repair.idRemap);
     if (ambiguity) {
       const message = `Sửa row_id trùng sẽ làm đổi ngữ nghĩa của các tham chiếu phía sau: ${ambiguity}; từ chối đoán.`;
@@ -689,17 +773,17 @@ async function diagnoseV2Recovery_ACU(chat: any[], isolationKey: string): Promis
     }
     const suffixCount = frames.filter(item => item.messageIndex > latestFull.messageIndex && hasAnyReplayArtifacts_ACU(item.frame)).length
       + (hasReplayArtifactsAfterCheckpoint_ACU(latestFull.frame) ? 1 : 0);
-    const summary: V2RecoverySummary_ACU = { status: 'recoverable_repaired_checkpoint', isolationKey, sourceMessageIndex: latestFull.messageIndex, requiresConfirmation: false, message: suffixCount > 0 ? 'Đã tạo ứng viên sửa full; sẽ giữ lại và phát lại nghiêm ngặt artifact hậu tố.' : 'Đã tạo ứng viên sửa full.' };
+    const summary: V2RecoverySummary_ACU = { status: 'recoverable_repaired_checkpoint', isolationKey, sourceMessageIndex: latestFull.messageIndex, requiresConfirmation: false, message: suffixCount > 0 ? 'Đã tạo ứng viên sửa snapshot toàn phần; sẽ giữ và phát lại nghiêm ngặt các bản ghi thay đổi lịch sử phía sau.' : 'Đã tạo ứng viên sửa snapshot toàn phần.' };
     return { summary, plan: { ...summary, kind: 'repaired_full_checkpoint', chat, chatKey: String(currentChatFileIdentifier_ACU || '').trim(), sourceFrameFingerprint: getFrameFingerprint_ACU(latestFull.frame), candidateData: repair.candidateData } };
   }
   for (const item of [...frames].reverse()) {
     if (!isIsolatedDataReplaceFrame_ACU(item.frame)) continue;
-    if (hasLaterReplayArtifacts_ACU(frames, item.messageIndex)) return { summary: { status: 'unrecoverable', isolationKey, sourceMessageIndex: item.messageIndex, requiresConfirmation: false, message: 'Sau data_replace không có neo vẫn còn V2 replay artifact; không thể chứng minh việc thay thế không cắt cụt dữ liệu, từ chối khôi phục tự động.' } };
+    if (hasLaterReplayArtifacts_ACU(frames, item.messageIndex)) return { summary: { status: 'unrecoverable', isolationKey, sourceMessageIndex: item.messageIndex, requiresConfirmation: false, message: 'Sau bản ghi thay thế toàn phần không neo vẫn còn bản ghi thay đổi lịch sử; không chứng minh được việc thay thế không cắt dữ liệu, từ chối tự khôi phục.' } };
     const candidateData = findOrphanDataReplace_ACU(item.frame);
     if (!candidateData) continue;
     const repair = repairCandidate_ACU(candidateData);
-    if (repair.status !== 'clean' && !repair.candidateData) return { summary: { status: 'unrecoverable', isolationKey, sourceMessageIndex: item.messageIndex, requiresConfirmation: false, message: 'data_replace không có neo không thỏa điều kiện tự động sửa không mất dữ liệu.' } };
-    const summary: V2RecoverySummary_ACU = { status: 'recoverable_orphan_data_replace', isolationKey, sourceMessageIndex: item.messageIndex, requiresConfirmation: true, message: 'Phát hiện data_replace không có neo; phải xác nhận rõ ràng mới được nâng lên thành full checkpoint.' };
+    if (repair.status !== 'clean' && !repair.candidateData) return { summary: { status: 'unrecoverable', isolationKey, sourceMessageIndex: item.messageIndex, requiresConfirmation: false, message: 'Bản ghi thay thế toàn phần không neo không đạt điều kiện tự sửa không mất mát.' } };
+    const summary: V2RecoverySummary_ACU = { status: 'recoverable_orphan_data_replace', isolationKey, sourceMessageIndex: item.messageIndex, requiresConfirmation: true, message: 'Phát hiện bản ghi thay thế toàn phần không neo; phải xác nhận rõ mới nâng thành snapshot toàn phần chính thức.' };
     return { summary, plan: { ...summary, kind: 'confirmed_orphan_data_replace', chat, chatKey: String(currentChatFileIdentifier_ACU || '').trim(), sourceFrameFingerprint: getFrameFingerprint_ACU(item.frame), candidateData: repair.candidateData || candidateData } };
   }
   // 空信封无锚点状态（手动重填全范围清理删除唯一 full checkpoint 后遗留）：
@@ -718,18 +802,18 @@ async function diagnoseV2Recovery_ACU(chat: any[], isolationKey: string): Promis
     const candidateData = backupCheckpoint.data as TableDataObject_ACU;
     const repair = repairCandidate_ACU(candidateData);
     if (repair.status !== 'clean' && !repair.candidateData) {
-      return { summary: { status: 'unrecoverable', isolationKey, sourceMessageIndex: messageIndex, requiresConfirmation: false, message: 'Dữ liệu full checkpoint trong recoveryBackup không thỏa điều kiện tự động sửa không mất dữ liệu.' } };
+      return { summary: { status: 'unrecoverable', isolationKey, sourceMessageIndex: messageIndex, requiresConfirmation: false, message: 'Dữ liệu snapshot toàn phần trong sao lưu khôi phục không đạt điều kiện tự sửa không mất mát.' } };
     }
     const summary: V2RecoverySummary_ACU = {
       status: 'recoverable_from_recovery_backup',
       isolationKey,
       sourceMessageIndex: messageIndex,
       requiresConfirmation: false,
-      message: `Phát hiện phong bì rỗng V2 không có neo, nhưng tagData của nó còn giữ recoveryBackup (kind=${backup.recoveryKind || 'unknown'}); có thể dùng dữ liệu full checkpoint trong bản sao lưu để dựng lại gốc integrity_repair. Khi áp dụng sửa chữa, frame gốc sẽ được giữ làm bản sao lưu cô lập.`,
+      message: `Phát hiện bản ghi lịch sử rỗng không có neo, nhưng còn giữ sao lưu khôi phục (nguồn: ${formatRecoveryBackupKindLabel_ACU(backup.recoveryKind)}); có thể dùng dữ liệu full checkpoint trong bản sao lưu để dựng lại gốc sửa chữa. Khi áp dụng sửa chữa, khung dữ liệu gốc sẽ được giữ làm bản sao lưu cô lập.`,
     };
     return { summary, plan: { ...summary, kind: 'restored_from_recovery_backup', chat, chatKey: String(currentChatFileIdentifier_ACU || '').trim(), sourceFrameFingerprint: getFrameFingerprint_ACU(backup.storageFrame), candidateData: repair.candidateData || candidateData } };
   }
-  return { summary: { status: 'unrecoverable_no_base', isolationKey, requiresConfirmation: false, message: 'Chỉ phát hiện nhật ký V2 không có base; không thể bịa dữ liệu khôi phục.' } };
+  return { summary: { status: 'unrecoverable_no_base', isolationKey, requiresConfirmation: false, message: 'Chỉ phát hiện nhật ký lịch sử V2 không có snapshot nền; không thể bịa dữ liệu khôi phục.' } };
 }
 export async function scanV2IsolationDiagnostics_ACU(chat: any[] = getChatArray_ACU()): Promise<V2IsolationDiagnostic_ACU[]> {
   const isolationKeys = new Set<string>();
@@ -813,7 +897,15 @@ export async function commitPreparedV2Recovery_ACU(
         }
 
         const beforeChat = clone_ACU(plan.chat);
+        const swipePatches = planNativeSwipeStateReconcileForWrite_ACU({
+          beforeChat,
+          afterChat: candidateChat,
+          isolationKey: plan.isolationKey,
+          policy: 'invalidate_only',
+          source: 'system',
+        });
         plan.chat.splice(0, plan.chat.length, ...candidateChat);
+        if (swipePatches.length > 0) applyNativeSwipeStatePatches_ACU(plan.chat, swipePatches);
         try {
           await saveChatToHostStrict_ACU();
         } catch (error) {

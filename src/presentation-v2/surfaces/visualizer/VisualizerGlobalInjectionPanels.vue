@@ -2,7 +2,7 @@
   <div class="acu-viz-global" data-acu-visualizer-global>
     <AcuPanel
       title="Cấu hình chèn toàn cục"
-      description="Cấu hình toàn cục thuộc về cả bộ mẫu, không gắn với một bảng riêng. Nó điều khiển vị trí chèn của mục dữ liệu có thể đọc và mục bọc bên ngoài; nếu nội dung Sổ thế giới của tất cả các bảng bị sai vị trí tổng thể, hãy kiểm tra bảng này trước."
+      description="Cấu hình toàn cục của cả bộ mẫu, điều chỉnh vị trí chèn tổng thể của các mục dữ liệu; khi vị trí của mọi bảng trong sổ thế giới đều sai hãy kiểm tra ở đây."
     >
       <PlacementEditor
         title="Vị trí mục dữ liệu có thể đọc"

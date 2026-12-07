@@ -16,24 +16,12 @@
       </AcuPanel>
 
       <AcuPanel
-        title="Tùy chọn nâng cao điền bảng"
-        description="Chỉ bật khi cần ràng buộc nghiêm ngặt phản hồi điền bảng của mô hình. Khi bật sẽ chuyển sang prompt cô lập và luồng phân tích JSON nghiêm ngặt."
-      >
-        <div class="acu-v2-developer-page__toggle-list">
-          <ToggleRow
-            :item="strictJsonTableFillToggle"
-            @change="settings.setStrictJsonTableFillEnabled($event)"
-          />
-        </div>
-      </AcuPanel>
-
-      <AcuPanel
         :title="developerCopy.panels.formFillRuntime.title"
         :description="developerCopy.panels.formFillRuntime.description"
       >
         <AcuFormRow
           label="Số nhóm cập nhật đồng thời tối đa"
-          hint="Khi lớn hơn 1, nhiều nhóm bảng có thể gọi API điền bảng cùng lúc. Giá trị càng lớn càng nhanh, nhưng áp lực API và độ khó điều tra khi thất bại cũng cao hơn."
+          hint="Lớn hơn 1 thì nhiều nhóm bảng sẽ gọi API điền bảng đồng thời. Càng lớn càng nhanh, nhưng áp lực API và độ khó khi kiểm tra lỗi cũng càng cao."
         >
           <AcuInput
             type="number"
@@ -78,17 +66,11 @@ const toggles = computed<DeveloperFieldItem[]>(() => [
   },
   {
     key: "legacyUiMenuVisible",
-    label: "Lối vào UI cũ",
-    description: "Hiển thị lối vào UI cũ trong menu tiện ích mở rộng của SillyTavern. Mặc định ẩn; có thể bật tạm khi UI mới gặp sự cố.",
+    label: "Lối vào dự phòng trong menu tiện ích",
+    description: "Hiện thêm lối tắt trong menu tiện ích của SillyTavern (mở ra vẫn là giao diện hiện tại). Mặc định ẩn, khi cần có thể bật.",
     value: devOptions.legacyUiMenuVisible.value,
   },
 ]);
-const strictJsonTableFillToggle = computed<DeveloperFieldItem>(() => ({
-  key: "strictJsonTableFillEnabled",
-  label: "Phản hồi điền bảng JSON nghiêm ngặt",
-  description: "Mặc định tắt. Khi bật, bảng gốc xuất thao tác có cấu trúc, SQLite xuất script SQL được bọc trong JSON.",
-  value: settings.strictJsonTableFillEnabled.value,
-}));
 const maxConcurrentGroups = computed(
   () =>
     settings.numberFields.value.find(

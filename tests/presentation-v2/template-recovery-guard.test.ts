@@ -52,7 +52,7 @@ describe('useTemplateRecoveryGuard', () => {
     const dialog = useDialogStore();
 
     expect(dialog.active?.title).toBe('Khôi phục lịch sử cuộc trò chuyện hiện tại thất bại');
-    expect(dialog.active?.message).toContain('đã giữ lại dữ liệu cục bộ của mã hiện tại');
+    expect(dialog.active?.message).toContain('đã giữ dữ liệu cục bộ của định danh hiện tại');
     expect(dialog.active?.message).toContain('CHECK constraint failed');
     expect(dialog.active?.confirmLabel).toBe('Đã hiểu');
 
@@ -78,7 +78,7 @@ describe('useTemplateRecoveryGuard', () => {
     const dialog = useDialogStore();
 
     expect(dialog.active?.title).toBe('Lịch sử V2 hiện tại cần hội tụ khôi phục');
-    expect(dialog.active?.message).toContain('chẩn đoán và hoàn tất hội tụ khôi phục');
+    expect(dialog.active?.message).toContain('「Quản lý dữ liệu」→「Chẩn đoán khôi phục dữ liệu V2」');
     expect(dialog.active?.message).toContain('sheet_global');
     expect(dialog.active?.dangerMessage).toContain('sẽ không lưu hay chuyển mẫu');
 

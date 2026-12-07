@@ -1,7 +1,7 @@
 import type { TableDataObject_ACU } from './models/table-data';
 import { getRuntimeEffectiveSchema_ACU, parseDDLColumnInfos_ACU, parseDDLTableName } from './ddl-utils';
 import { canonicalizeDisplayName_ACU, getPhysicalTableNameFromResolvedMap_ACU, resolvePhysicalTableNames_ACU } from './sheet-identity';
-import { resolveEffectiveDDL } from '../data/sqlite/schema-mapper';
+import { resolveEffectiveDDL } from './effective-ddl';
 import { rebindSqlReadIdentifiers_ACU } from './sql-mutation-table-rebind';
 import { mapSqlColumnIdentifiers_ACU } from './sql-identifier-mapper';
 import { logWarn_ACU } from './utils';
@@ -396,26 +396,19 @@ export function buildSheetColumnAliasMap_ACU(
       addColumnAlias(columns, tableEvidence, tableConflictCandidates, tableConflicts,
         mapping.displayName, mapping.sqlName, 'display_name');
     }
-    // declared_display_alias（本表自带声明）：sourceData.columnAliases 是该表自己声明的历史显示名，
-    // 列改名后旧名仍应认回同一列。键可为物理列名（DDL 模板）或当前表头名（native 模板）。
-    // 只补空位：已被物理名/当前显示名占用的名字不覆盖、也不记冲突，绝不让历史别名遮蔽现行列。
+    // declared_display_alias（自身）：模板协调写入的历史列显示名；当前列名优先，不覆盖已注册名称。
     const ownColumnAliases = sheet?.sourceData?.columnAliases;
     if (ownColumnAliases && typeof ownColumnAliases === 'object' && !Array.isArray(ownColumnAliases)) {
-      const sqlNameByCanonicalKey = new Map<string, string>();
-      for (const mapping of resolved.columnMap.mappings) {
-        for (const key of [mapping.sqlName, mapping.displayName]) {
-          const canonical = canonicalizeDisplayName_ACU(key);
-          if (canonical && !sqlNameByCanonicalKey.has(canonical)) sqlNameByCanonicalKey.set(canonical, mapping.sqlName);
-        }
-      }
-      for (const [declaredKey, declaredAliases] of Object.entries(ownColumnAliases)) {
-        const targetSqlName = sqlNameByCanonicalKey.get(canonicalizeDisplayName_ACU(declaredKey));
-        if (!targetSqlName || !Array.isArray(declaredAliases)) continue;
-        for (const alias of declaredAliases) {
-          const aliasKey = String(alias ?? '').trim().toLowerCase();
-          if (!aliasKey || columns.has(aliasKey) || tableConflicts.has(aliasKey)) continue;
-          columns.set(aliasKey, targetSqlName);
-          tableEvidence.set(aliasKey, 'declared_display_alias');
+      for (const [physical, values] of Object.entries(ownColumnAliases as Record<string, unknown>)) {
+        const bySql = resolved.columnMap.mappings.filter(mapping => String(mapping.sqlName).toLowerCase() === physical.toLowerCase());
+        const byName = resolved.columnMap.mappings.filter(mapping => canonicalizeDisplayName_ACU(mapping.displayName) === canonicalizeDisplayName_ACU(physical));
+        const target = bySql.length === 1 ? bySql[0] : byName.length === 1 ? byName[0] : undefined;
+        if (!target || !Array.isArray(values)) continue;
+        for (const alias of values) {
+          const aliasText = String(alias ?? '').trim();
+          if (!aliasText || columns.has(aliasText.toLowerCase())) continue;
+          addColumnAlias(columns, tableEvidence, tableConflictCandidates, tableConflicts,
+            aliasText, target.sqlName, 'declared_display_alias');
         }
       }
     }

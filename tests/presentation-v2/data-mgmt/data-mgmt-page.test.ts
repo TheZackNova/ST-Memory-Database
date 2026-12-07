@@ -132,6 +132,15 @@ async function mountDataMgmtPage(chatFileIdentifier = 'chat-data', initialMixedD
     { isolationKey: 'beta', status: 'unrecoverable_no_base', requiresConfirmation: false, message: 'beta has no base', isCurrentIsolation: false },
   ]);
   const commitV2Recovery = vi.fn(async () => ({ status: 'committed', planId: 'recovery-plan' }));
+  const exportRawV2FramesBackup = vi.fn(() => ({
+    format: 'acu-v2-raw-frames-backup',
+    version: 1,
+    exportedAt: 1700000000000,
+    chatIdentifier: chatFileIdentifier,
+    isolationKey: settings.dataIsolationCode || '',
+    frameCount: 1,
+    frames: [{ messageIndex: 1, aiFloor: 1, storageFrame: { schemaVersion: 2 } }],
+  }));
   const runtimeHealth = {
     status: 'ready' as const,
     expectedMode: sqliteMode ? 'sqlite' as const : 'native' as const,
@@ -293,6 +302,7 @@ async function mountDataMgmtPage(chatFileIdentifier = 'chat-data', initialMixedD
     prepareV2Recovery_ACU: prepareV2Recovery,
     scanV2IsolationDiagnostics_ACU: scanV2IsolationDiagnostics,
     commitPreparedV2Recovery_ACU: commitV2Recovery,
+    exportCurrentChatRawV2FramesBackup_ACU: exportRawV2FramesBackup,
   }));
   const mount = await import('../../../src/presentation-v2/bootstrap/mount');
   await mount.openAcuV2App();
@@ -548,7 +558,7 @@ describe('DataMgmtPage', () => {
 
   it('T8 purge 结果 saved=false 时显示 error toast 且不显示成功文案', async () => {
     const { mount, deleteLocalDataWithScope } = await mountDataMgmtPage();
-    deleteLocalDataWithScope.mockResolvedValueOnce({ path: 'purge', result: { saved: false, clearedMessageCount: 0, removedMetadata: [], error: '当前聊天记录为空。' } });
+    deleteLocalDataWithScope.mockResolvedValueOnce({ path: 'purge', result: { saved: false, clearedMessageCount: 0, removedMetadata: [], error: 'Bản ghi cuộc trò chuyện hiện tại đang trống.' } });
 
     const button = Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
       .find(item => item.textContent?.includes('Xóa tất cả dữ liệu cục bộ'));
@@ -558,7 +568,7 @@ describe('DataMgmtPage', () => {
     await new Promise(r => setTimeout(r, 0));
     await new Promise(r => setTimeout(r, 0));
 
-    expect(toastText('error')).toContain('当前聊天记录为空');
+    expect(toastText('error')).toContain('Bản ghi cuộc trò chuyện hiện tại đang trống.');
     expect(document.body.textContent || '').not.toContain('已删除所有本地数据');
 
     mount.__resetAcuV2MountForTests();
@@ -908,7 +918,7 @@ describe('DataMgmtPage', () => {
 
     expect(parseCheckpoint).toHaveBeenCalledWith('{}');
     expect(document.querySelector('.acu-dialog-layer')?.textContent).toContain('Khôi phục Checkpoint của cuộc trò chuyện hiện tại');
-    expect(document.querySelector('.acu-dialog-layer')?.textContent).toContain('Chế độ nguồn: native; chế độ đích: native');
+    expect(document.querySelector('.acu-dialog-layer')?.textContent).toContain('Chế độ nguồn: JSON gốc; chế độ đích: JSON gốc');
     expect(document.querySelector('.acu-dialog-layer')?.textContent).toContain('toàn bộ tầng AI');
     expect(document.querySelector('.acu-dialog-layer')?.textContent).toContain('tầng AI mới nhất của khóa cô lập đang kích hoạt');
     expect(document.querySelector('.acu-dialog-layer')?.textContent).toContain('các lần cập nhật sau sẽ dùng mẫu này');
@@ -938,7 +948,7 @@ describe('DataMgmtPage', () => {
     input!.dispatchEvent(new Event('change', { bubbles: true }));
     await new Promise(r => setTimeout(r, 0));
     await clickDialogButton('Khôi phục Checkpoint');
-    expect(toastText('success')).toContain('Lưu trữ thực tế: native');
+    expect(toastText('success')).toContain('Lưu trữ thực tế: JSON gốc');
 
     restoreCheckpoint.mockResolvedValueOnce({
       success: true, restoredMessageIndex: 1, derivedRefreshWarnings: ['世界书刷新失败'], cleanupWarnings: ['向量 manifest 清理失败'],
@@ -966,7 +976,7 @@ describe('DataMgmtPage', () => {
     await new Promise(r => setTimeout(r, 0));
     await clickDialogButton('Khôi phục Checkpoint');
     const warningToasts = toastTexts('warning');
-    expect(warningToasts.at(-1)).toContain('Mục tiêu đặt là SQLite, lưu trữ thực tế fallback về native');
+    expect(warningToasts.at(-1)).toContain('Mục tiêu đặt là SQLite, nhưng lưu trữ thực tế đã giảm cấp về JSON gốc');
 
     restoreCheckpoint.mockResolvedValueOnce({ success: true, restoredMessageIndex: 1 });
     const missingConditionInput = Array.from(document.querySelectorAll<HTMLInputElement>('.acu-v2-data-mgmt-page__checkpoint-section input[type="file"]'))[0];
@@ -1001,7 +1011,8 @@ describe('DataMgmtPage', () => {
       .find(item => item.textContent?.includes('Quyết định lưu trữ hỗn hợp'));
     expect(section).toBeDefined();
     expect(section!.textContent).toContain('Quyết định lưu trữ hỗn hợp');
-    expect(section?.textContent).toContain('conflict_requires_user_choice');
+    expect(section?.textContent).toContain('Dữ liệu bản cũ và V2 xung đột, cần xuất sao lưu trước rồi xử lý thủ công');
+    expect(section?.textContent).not.toContain('conflict_requires_user_choice');
     expect(section?.textContent).not.toContain('Giữ V2 và dọn legacy');
     expect(section?.textContent).not.toContain('Nộp ứng viên gộp có giới hạn');
     const downloadButton = Array.from(section!.querySelectorAll<HTMLButtonElement>('button'))
@@ -1028,8 +1039,10 @@ describe('DataMgmtPage', () => {
     const section = Array.from(document.querySelectorAll<HTMLElement>('.acu-v2-data-mgmt-page__checkpoint-section'))
       .find(item => item.textContent?.includes('Quyết định lưu trữ hỗn hợp'))!;
 
-    expect(section.textContent).toContain('blocked_checkpoint_convergence');
-    expect(section.textContent).toContain('v2_requires_checkpoint_convergence');
+    expect(section.textContent).toContain('V2 cần hoàn tất hội tụ khôi phục trước, đã chặn tự động chuyển');
+    expect(section.textContent).toContain('V2 cần chạy hội tụ checkpoint trước');
+    expect(section.textContent).not.toContain('blocked_checkpoint_convergence');
+    expect(section.textContent).not.toContain('v2_requires_checkpoint_convergence');
     expect(section.textContent).not.toContain('Giữ V2 và dọn legacy');
     expect(section.textContent).not.toContain('Nộp ứng viên gộp có giới hạn');
     expect(section.textContent).toContain('Xuất snapshot legacy/V2');
@@ -1152,6 +1165,48 @@ describe('DataMgmtPage', () => {
     const dangerButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.acu-v2-data-mgmt-page button.acu-btn--danger'));
     expect(dangerButtons.map(button => button.textContent?.trim())).toEqual(['Xóa tất cả dữ liệu cục bộ', 'Dọn nhãn cô lập cũ toàn cục']);
 
+    mount.__resetAcuV2MountForTests();
+  });
+
+  it('在 SHOW_LEGACY_DATA_MGMT_UI=false 下，存在待恢复配置档时条件性展示配置档找回卡片并可一键恢复', async () => {
+    const { mount, switchIsolation } = await mountDataMgmtPage();
+    const { setProfileRecoveryCodes_ACU, _resetProfileRecoveryState_ACU } = await import('../../../src/service/settings/profile-recovery-state');
+
+    expect(document.querySelector('[data-testid="profile-recovery-panel"]')).toBeNull();
+    setProfileRecoveryCodes_ACU(['legacy-slot']);
+    await new Promise(r => setTimeout(r, 0));
+
+    const panel = document.querySelector('[data-testid="profile-recovery-panel"]') as HTMLElement | null;
+    expect(panel).not.toBeNull();
+    expect(panel!.textContent).toContain('Tìm lại hồ sơ cấu hình');
+    expect(panel!.textContent).toContain('legacy-slot');
+
+    const recoverButton = Array.from(panel!.querySelectorAll<HTMLButtonElement>('button'))
+      .find(button => button.textContent?.includes('Chuyển và khôi phục'));
+    expect(recoverButton).toBeDefined();
+    recoverButton!.click();
+    await new Promise(r => setTimeout(r, 0));
+
+    expect(switchIsolation).toHaveBeenCalledWith('legacy-slot');
+    _resetProfileRecoveryState_ACU();
+    mount.__resetAcuV2MountForTests();
+  });
+
+  it('在 SHOW_LEGACY_DATA_MGMT_UI=false 下，扫描发现非当前隔离域时提供受控切换并诊断按钮', async () => {
+    const { mount, switchIsolation, prepareV2Recovery } = await mountDataMgmtPage();
+    const scanButton = Array.from(document.querySelectorAll<HTMLButtonElement>('.acu-v2-data-mgmt-page button'))
+      .find(button => button.textContent?.includes('Quét tất cả miền cô lập V2'));
+    expect(scanButton).toBeDefined();
+    scanButton!.click();
+    await new Promise(r => setTimeout(r, 0));
+
+    const switchDiagnoseButton = document.querySelector<HTMLButtonElement>('[data-testid="switch-isolation-diagnose-btn"]');
+    expect(switchDiagnoseButton).not.toBeNull();
+    switchDiagnoseButton!.click();
+    await new Promise(r => setTimeout(r, 20));
+
+    expect(switchIsolation).toHaveBeenCalledWith('beta');
+    expect(prepareV2Recovery).toHaveBeenCalled();
     mount.__resetAcuV2MountForTests();
   });
 });

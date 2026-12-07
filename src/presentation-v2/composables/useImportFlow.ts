@@ -244,7 +244,7 @@ export function useImportFlow(): UseImportFlow {
   async function clearImportedEntries(): Promise<void> {
     const target = await resolveTargetLorebook(store.worldbookTarget);
     if (!target) {
-      notify('error', 'Không thể xóa mục nhập: chưa đặt đích chèn dữ liệu.');
+      notify('error', 'Không thể xóa mục nhập: chưa đặt đích ghi.');
       return;
     }
     store.setBusy(true);
@@ -267,7 +267,7 @@ export function useImportFlow(): UseImportFlow {
   async function deleteImportedEntries(): Promise<void> {
     const target = await resolveTargetLorebook(store.worldbookTarget);
     if (!target) {
-      notify('error', 'Không thể xóa mục chèn: chưa đặt sổ thế giới đích chèn dữ liệu nhập.');
+      notify('error', 'Không thể xóa mục đã ghi: chưa đặt sổ thế giới đích để ghi nhập từ ngoài.');
       return;
     }
     store.setBusy(true);
@@ -319,7 +319,7 @@ export function useImportFlow(): UseImportFlow {
 
     const target = await resolveTargetLorebook(store.worldbookTarget);
     if (!target) {
-      notify('error', 'Không thể chèn: chưa đặt sổ thế giới đích chèn dữ liệu nhập.');
+      notify('error', 'Không thể ghi: chưa đặt sổ thế giới đích để ghi nhập từ ngoài.');
       return;
     }
 
@@ -328,7 +328,7 @@ export function useImportFlow(): UseImportFlow {
       ? store.selectedSheetKeys.slice()
       : store.availableSheetKeys.slice();
     if (store.hasTableSelection && selectedSheetKeys.length === 0) {
-      notify('error', 'Chưa chọn bảng nào, không thể chèn. Vui lòng tick ít nhất một bảng trong "Chọn bảng chèn" để chọn ít nhất một bảng.');
+      notify('error', 'Chưa chọn bảng nào, không thể ghi. Hãy đánh dấu ít nhất một bảng trong “Chọn bảng để ghi” trước.');
       return;
     }
 
@@ -398,7 +398,7 @@ export function useImportFlow(): UseImportFlow {
           status.currentIndex = i;
           await importTempSet_ACU(STORAGE_KEY_IMPORTED_STATUS_ACU, JSON.stringify(status));
           await store.refreshStaging();
-          notify('error', `Khối ${i + 1}/${allChunks.length} xử lý thất bại, đã lưu điểm dừng. ${lastError || 'Vui lòng bấm tiếp tục chèn sau.'}`, { muteable: false });
+          notify('error', `Xử lý khối ${i + 1}/${allChunks.length} thất bại, đã lưu điểm dừng. ${lastError || 'Hãy bấm Tiếp tục ghi sau.'}`, { muteable: false });
           return;
         }
 

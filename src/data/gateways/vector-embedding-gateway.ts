@@ -1,4 +1,5 @@
-import { runWithAbortSignal_ACU } from '../../shared/abort-signal';
+import { runTakeoverRequest_ACU } from '../../shared/takeover-control';
+import { abortWithReason_ACU, getAbortReason_ACU, runWithAbortSignal_ACU, throwIfAborted_ACU } from '../../shared/abort-signal';
 
 export type VectorEmbeddingErrorKind_ACU =
     | 'credential' | 'request' | 'provider-contract' | 'retryable' | 'limited-retryable';
@@ -120,12 +121,12 @@ function parseEmbeddingErrorBody_ACU(raw: string): { providerCode: string | null
     }
 }
 
-async function throwEmbeddingHttpErrorAsync_ACU(
+function throwEmbeddingHttpError_ACU(
     response: Response,
+    raw: string,
     endpoint: string,
     model: string,
-): Promise<never> {
-    const raw = await response.text().catch((): string => response.statusText);
+): never {
     const { providerCode, providerMessage } = parseEmbeddingErrorBody_ACU(raw);
     const kind = classifyEmbeddingHttpError_ACU(response.status);
     const retryAfterMs = parseRetryAfterMs_ACU(response.headers.get('Retry-After'));
@@ -150,35 +151,6 @@ const VECTOR_EMBEDDING_MAX_ATTEMPTS_ACU = 2;
 /** 重试前等待 Retry-After 的上界：查询路径在发送前同步阻塞，不允许长等待。 */
 const VECTOR_EMBEDDING_RETRY_WAIT_MAX_MS_ACU = 5_000;
 
-async function fetchEmbeddingWithTimeout_ACU(
-    endpoint: string,
-    init: RequestInit,
-    model: string,
-): Promise<Response> {
-    init.signal?.throwIfAborted();
-    const controller = new AbortController();
-    const abort = () => controller.abort(init.signal?.reason);
-    init.signal?.addEventListener('abort', abort, { once: true });
-    const timer = setTimeout(() => controller.abort(), VECTOR_EMBEDDING_TIMEOUT_MS_ACU);
-    try {
-        return await fetch(endpoint, { ...init, signal: controller.signal });
-    } catch (error: any) {
-        init.signal?.throwIfAborted();
-        const isAbort = error?.name === 'AbortError';
-        throw new VectorEmbeddingError_ACU({
-            kind: 'retryable',
-            message: isAbort
-                ? `Yêu cầu Embedding hết thời gian (${VECTOR_EMBEDDING_TIMEOUT_MS_ACU}ms), đã ngắt.`
-                : `Yêu cầu Embedding lỗi mạng: ${error?.message || String(error || 'Lỗi không xác định')}`,
-            endpoint,
-            model,
-        });
-    } finally {
-        init.signal?.removeEventListener('abort', abort);
-        clearTimeout(timer);
-    }
-}
-
 async function requestEmbeddingsOnce_ACU(
     endpoint: string,
     model: string,
@@ -186,45 +158,67 @@ async function requestEmbeddingsOnce_ACU(
     headers: Record<string, string>,
     signal?: AbortSignal,
 ): Promise<VectorEmbeddingResult_ACU[]> {
-    const response = await fetchEmbeddingWithTimeout_ACU(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ model, input }),
-        signal,
-    }, model);
-    signal?.throwIfAborted();
-    if (!response.ok) {
-        await throwEmbeddingHttpErrorAsync_ACU(response, endpoint, model);
-    }
-    const rawBody = await response.text().catch((): string => '');
-    signal?.throwIfAborted();
-    let payload: any;
+    throwIfAborted_ACU(signal);
+    const controller = new AbortController();
+    const abort = () => abortWithReason_ACU(controller, getAbortReason_ACU(signal));
+    signal?.addEventListener('abort', abort, { once: true });
+    // 同一请求期限覆盖响应头、正文和解析，不在收到响应头后重新计时。
+    const timer = setTimeout(() => controller.abort(), VECTOR_EMBEDDING_TIMEOUT_MS_ACU);
     try {
-        payload = JSON.parse(rawBody);
-    } catch (_error) {
-        throw new VectorEmbeddingError_ACU({
-            kind: 'provider-contract',
-            message: `Phản hồi Embedding không phải JSON hợp lệ (200 ký tự đầu: ${rawBody.slice(0, 200)}).`,
-            httpStatus: response.status,
-            endpoint,
-            model,
-        });
+        let response: Response;
+        let rawBody: string;
+        try {
+            response = await fetch(endpoint, {
+                method: 'POST', headers, body: JSON.stringify({ model, input }), signal: controller.signal,
+            });
+            throwIfAborted_ACU(controller.signal);
+            rawBody = await runWithAbortSignal_ACU(controller.signal, () => response.text());
+            throwIfAborted_ACU(controller.signal);
+        } catch (error: any) {
+            throwIfAborted_ACU(signal);
+            throw new VectorEmbeddingError_ACU({
+                kind: 'retryable',
+                message: controller.signal.aborted || error?.name === 'AbortError'
+                    ? `Yêu cầu Embedding hết thời gian (${VECTOR_EMBEDDING_TIMEOUT_MS_ACU}ms), đã ngắt.`
+                    : `Yêu cầu Embedding lỗi mạng: ${error?.message || String(error || 'Lỗi không xác định')}`,
+                endpoint,
+                model,
+            });
+        }
+        if (!response.ok) {
+            throwEmbeddingHttpError_ACU(response, rawBody, endpoint, model);
+        }
+        let payload: any;
+        try {
+            payload = JSON.parse(rawBody);
+        } catch (_error) {
+            throw new VectorEmbeddingError_ACU({
+                kind: 'provider-contract',
+                message: `Phản hồi Embedding không phải JSON hợp lệ (200 ký tự đầu: ${rawBody.slice(0, 200)}).`,
+                httpStatus: response.status,
+                endpoint,
+                model,
+            });
+        }
+        const normalized = normalizeEmbeddingResponse_ACU(payload);
+        if (normalized.length === 0) {
+            throw new VectorEmbeddingError_ACU({
+                kind: 'provider-contract',
+                message: 'Phản hồi Embedding không có vector khả dụng.',
+                httpStatus: response.status,
+                endpoint,
+                model,
+            });
+        }
+        return normalized;
+    } finally {
+        signal?.removeEventListener('abort', abort);
+        clearTimeout(timer);
     }
-    const normalized = normalizeEmbeddingResponse_ACU(payload);
-    if (normalized.length === 0) {
-        throw new VectorEmbeddingError_ACU({
-            kind: 'provider-contract',
-            message: 'Phản hồi Embedding không có vector khả dụng.',
-            httpStatus: response.status,
-            endpoint,
-            model,
-        });
-    }
-    return normalized;
 }
 
-export async function createEmbeddings_ACU(request: VectorEmbeddingRequest_ACU): Promise<VectorEmbeddingResult_ACU[]> {
-    request.signal?.throwIfAborted();
+async function createEmbeddingsImpl_ACU(request: VectorEmbeddingRequest_ACU): Promise<VectorEmbeddingResult_ACU[]> {
+    throwIfAborted_ACU(request.signal);
     const endpoint = String(request.endpoint || '').trim();
     const model = String(request.model || '').trim();
     const input = Array.isArray(request.input) ? request.input.map((item) => String(item ?? '')) : [];
@@ -248,10 +242,10 @@ export async function createEmbeddings_ACU(request: VectorEmbeddingRequest_ACU):
     let lastError: unknown = null;
     for (let attempt = 1; attempt <= VECTOR_EMBEDDING_MAX_ATTEMPTS_ACU; attempt += 1) {
         try {
-            request.signal?.throwIfAborted();
+            throwIfAborted_ACU(request.signal);
             return await requestEmbeddingsOnce_ACU(endpoint, model, input, headers, request.signal);
         } catch (error) {
-            request.signal?.throwIfAborted();
+            throwIfAborted_ACU(request.signal);
             lastError = error;
             const retryable = isVectorEmbeddingError_ACU(error)
                 && (error.kind === 'retryable' || error.kind === 'limited-retryable');
@@ -266,4 +260,8 @@ export async function createEmbeddings_ACU(request: VectorEmbeddingRequest_ACU):
         }
     }
     throw lastError instanceof Error ? lastError : new Error(String(lastError || 'Yêu cầu Embedding thất bại'));
+}
+
+export function createEmbeddings_ACU(request: VectorEmbeddingRequest_ACU): Promise<VectorEmbeddingResult_ACU[]> {
+    return runTakeoverRequest_ACU(signal => createEmbeddingsImpl_ACU({ ...request, signal }), request.signal);
 }

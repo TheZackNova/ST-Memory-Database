@@ -4,7 +4,7 @@ Tiện ích **trí nhớ dạng bảng** cho [SillyTavern](https://github.com/Si
 
 Đây là bản Việt hoá của dự án gốc tiếng Trung (tên gốc: 龙血玄黄·数据库 / AutoCardUpdater). Giao diện, thông báo, prompt mặc định và bảng mẫu đã được dịch sang tiếng Việt; dữ liệu và cấu hình cũ từ bản tiếng Trung vẫn dùng được (xem [Chuyển từ bản tiếng Trung](#chuyển-từ-bản-tiếng-trung)).
 
-- Phiên bản hiện tại: **1.2.9**
+- Phiên bản hiện tại: **1.2.9** (dựa trên bản gốc **1.4.9**)
 - Tên hiển thị: **Long Huyết Huyền Hoàng · CSDL** (trong Manage extensions), **Nailong · CSDL I** (thanh bên và nút mở giao diện).
 - Cài được theo hai cách: **extension của SillyTavern** hoặc **script của Tavern Helper (酒馆助手)**.
 
@@ -28,7 +28,7 @@ Tiện ích **trí nhớ dạng bảng** cho [SillyTavern](https://github.com/Si
 | Nhóm | Tính năng | Mô tả ngắn |
 |---|---|---|
 | Lõi | **Điền bảng tự động** | Sau mỗi phản hồi của AI, một lượt gọi AI riêng đọc nội dung mới và thêm/sửa/xoá hàng trong các bảng. |
-| Lõi | **Chế độ điền bảng** | Bốn cách đưa trí nhớ vào ngữ cảnh: cổ điển, vector, truy hồi logic bằng LLM, giao hỏa (kết hợp). |
+| Lõi | **Chế độ điền bảng** | Năm cách đưa trí nhớ vào ngữ cảnh: cổ điển, vector, truy hồi logic bằng LLM, giao hỏa (kết hợp), truy hồi thuật toán hỗn hợp (thử nghiệm). |
 | Lõi | **Mẫu bảng** | Tám bảng mặc định có sẵn; tự sửa bảng/cột/quy tắc bằng trình chỉnh sửa trực quan hoặc nhờ trợ lý mẫu bằng AI. |
 | Lõi | **Ghi vào sổ thế giới** | Dữ liệu bảng được ghi thành các mục sổ thế giới (World Info) để SillyTavern chèn vào prompt. |
 | Cốt truyện | **Đẩy cốt truyện** | Trước khi AI viết, chạy thêm các tác vụ (truy hồi ký ức theo thời gian, dàn ý…) để dẫn hướng nội dung. |
@@ -184,8 +184,9 @@ Chọn trong trang **Chế độ điền bảng** (áp dụng theo từng cuộc
 | **Bảng vector** | Embedding + rerank chọn kỷ yếu liên quan nhất rồi chèn vào. | Câu chuyện rất dài, có sẵn API embedding. |
 | **Truy hồi logic bằng LLM** | LLM đọc danh mục kỷ yếu rồi đọc kỹ đoạn cần thiết. | Cần độ chính xác cao nhất, chấp nhận thêm một lượt gọi LLM. |
 | **Giao hỏa** | Từ khoá + vector + BM25 + rerank, rồi LLM phân tích. | Kết hợp ưu điểm của hai chế độ trên. |
+| **Truy hồi thuật toán hỗn hợp** *(thử nghiệm)* | Thêm cột「Nhãn truy hồi」vào bảng kỷ yếu, rồi chọn kỷ yếu liên quan bằng thuật toán chạy cục bộ. | Không muốn tốn thêm API. Phải bật ở cuộc trò chuyện mới; bộ tách từ thiết kế cho tiếng Trung nên chất lượng với nội dung tiếng Việt chưa được kiểm chứng. |
 
-Chế độ vector và giao hỏa cần cấu hình thêm **Embedding / Rerank** (URL, khoá, mô hình) trong trang API.
+Chế độ vector và giao hỏa cần cấu hình thêm **Embedding / Rerank** (URL, khoá, mô hình) trong trang Chế độ điền bảng.
 
 ### Đẩy cốt truyện
 

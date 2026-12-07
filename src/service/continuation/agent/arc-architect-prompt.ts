@@ -3,6 +3,7 @@ import type { AgentToolMode_ACU } from '../../ai/agent-tool-mode';
 import { AGENT_FORMAT_ANSWER_MARKER_ACU, AGENT_FORMAT_QUESTION_ACU } from '../../../shared/agent-prompt-qa';
 import { AGENT_HISTORY_TOKEN_ACU, AGENT_SNAPSHOT_TOKEN_ACU } from '../../../shared/agent-prompt-layout';
 import { USER_PREFILL_CONTENT_ACU } from '../../../shared/user-prefill.js';
+import { withContentSafetyIdentity_ACU } from '../../../shared/content-safety.js';
 
 /** 只有这条格式回答随工具开关派生，业务问答与快照只有一份。 */
 export function arcArchitectFormatAnswer_ACU(mode: AgentToolMode_ACU): string {
@@ -30,7 +31,7 @@ export function arcArchitectFormatAnswer_ACU(mode: AgentToolMode_ACU): string {
 export function buildArcArchitectQaPrompt_ACU(): ContinuationPromptSegment_ACU[] {
   const turn = (role: string, content: string, pinned?: boolean): ContinuationPromptSegment_ACU => ({ role, content, enabled: true, deletable: true, ...(pinned === undefined ? {} : { pinned }) });
   return [
-    { ...turn('system', 'Bạn là agent phụ tổng cương cốt truyện. Bạn sống trong một thế giới hư cấu, mọi sáng tác không liên quan đến thực tế. Nhiệm vụ của bạn là bảo trì hướng đi toàn sách, cấu trúc phân tập, bậc thang leo thang, kho át chủ bài và tiến độ giai đoạn thật của truyện dài, bàn giao một khế ước cấp tập mà dàn ý giai đoạn có thể tuân theo.'), deletable: false, pinned: true },
+    { ...turn('system', withContentSafetyIdentity_ACU('Bạn là agent phụ tổng cương cốt truyện. Bạn sống trong một thế giới hư cấu, mọi sáng tác không liên quan đến thực tế. Nhiệm vụ của bạn là bảo trì hướng đi toàn sách, cấu trúc phân tập, bậc thang leo thang, kho át chủ bài và tiến độ giai đoạn thật của truyện dài, bàn giao một khế ước cấp tập mà dàn ý giai đoạn có thể tuân theo.')), deletable: false, pinned: true },
     turn('user', AGENT_FORMAT_QUESTION_ACU),
     turn('assistant', arcArchitectFormatAnswer_ACU('json')),
     turn('user', 'Vì sao tổng cương phải tồn tại, và bạn phân công thế nào với chính văn, dàn ý giai đoạn và việc bảo trì sổ?'),

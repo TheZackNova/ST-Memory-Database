@@ -95,6 +95,7 @@ vi.mock('../../../src/shared/json-helpers', () => ({
 
 vi.mock('../../../src/shared/utils', () => ({
   logWarn_ACU: vi.fn(),
+  logError_ACU: vi.fn(),
   logDebug_ACU: vi.fn(),
   ensureSheetOrderNumbers_ACU: vi.fn(),
   parseTableTemplateJson_ACU: vi.fn(() => ({ sheet_0: { name: '测试表' } })),
@@ -163,6 +164,8 @@ import {
   applyTemplateSnapshotToScope_ACU,
   applyTemplatePresetToCurrent_ACU,
   applyChatTemplateSnapshotWithReconciliation_ACU,
+  hasActiveChatTemplateReconciliation_ACU,
+  waitForActiveChatTemplateReconciliation_ACU,
   followGlobalTemplateForCurrentChat_ACU,
   getRuntimeTemplateSnapshot_ACU,
   resolveTemplateForExport_ACU,
@@ -178,6 +181,7 @@ import { reconcileChatTemplate_ACU } from '../../../src/service/template/chat-te
 import { getCurrentStorageMode, isSqliteMode } from '../../../src/service/table/storage-mode';
 import { didSqliteFallbackAfterReload_ACU, reloadStorageProvider } from '../../../src/service/table/table-storage-strategy';
 import { getActiveChatStorageIdentity_ACU } from '../../../src/data/storage/chat-history';
+import { _set_currentJsonTableData_ACU } from '../../../src/service/runtime/state-manager';
 import { saveChatToHost_ACU } from '../../../src/data/gateways/chat-gateway';
 import { refreshMergedDataAndNotify_ACU } from '../../../src/service/worldbook/pipeline';
 import {
@@ -754,18 +758,53 @@ describe('validateImportedTemplateObject_ACU', () => {
 
 // ═══ persistTemplateScopeSelectionState_ACU ═══
 describe('persistTemplateScopeSelectionState_ACU', () => {
-  it('updateGlobal=true 时调用 saveSettings', () => {
-    persistTemplateScopeSelectionState_ACU('预设A', { updateGlobal: true, save: true });
+  it('updateGlobal=true 时调用 saveSettings', async () => {
+    await persistTemplateScopeSelectionState_ACU('预设A', { updateGlobal: true, save: true });
     expect(saveSettings_ACU).toHaveBeenCalled();
   });
-  it('save=false 时不调用 saveSettings', () => {
+  it('save=false 时不调用 saveSettings', async () => {
     vi.mocked(saveSettings_ACU).mockClear();
-    persistTemplateScopeSelectionState_ACU('预设A', { save: false });
+    await persistTemplateScopeSelectionState_ACU('预设A', { save: false });
     expect(saveSettings_ACU).not.toHaveBeenCalled();
   });
-  it('返回规范化的预设名', () => {
-    const result = persistTemplateScopeSelectionState_ACU('  预设B  ');
-    expect(result).toBe('预设B');
+  it('返回规范化的预设名', async () => {
+    const result = await persistTemplateScopeSelectionState_ACU('  预设B  ');
+    expect(result.presetName).toBe('预设B');
+  });
+  it('设置保存失败时返回警告，不抛错', async () => {
+    vi.mocked(saveSettings_ACU).mockReturnValueOnce({ saved: false, storageType: 'memory', code: 'storage_error', error: '设置持久化失败。' } as any);
+    const result = await persistTemplateScopeSelectionState_ACU('预设A', { updateGlobal: true, save: true });
+    expect(result.saveWarning).toContain('设置持久化失败。');
+  });
+  it('等待聊天保存完成，失败时返回警告', async () => {
+    const gateway = await import('../../../src/data/gateways/chat-gateway');
+    const scope = await import('../../../src/service/template/chat-scope');
+    vi.mocked(scope.buildChatTemplateScopeStateFromCurrent_ACU).mockReturnValueOnce({ mode: 'chat_override' } as any);
+    let resolveSave: () => void = () => {};
+    vi.mocked(gateway.saveChatToHost_ACU).mockReturnValueOnce(new Promise<void>(resolve => { resolveSave = resolve; }) as any);
+    let settled = false;
+    const pending = persistTemplateScopeSelectionState_ACU('', { persistChatScope: true, templateSource: '{"sheet_0":{}}' })
+      .then(result => { settled = true; return result; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    resolveSave();
+    expect((await pending).saveWarning).toBe('');
+
+    vi.mocked(scope.buildChatTemplateScopeStateFromCurrent_ACU).mockReturnValueOnce({ mode: 'chat_override' } as any);
+    vi.mocked(gateway.saveChatToHost_ACU).mockRejectedValueOnce(new Error('host save failed'));
+    const failed = await persistTemplateScopeSelectionState_ACU('', { persistChatScope: true, templateSource: '{"sheet_0":{}}' });
+    expect(failed.saveWarning).toContain('Lựa chọn mẫu của chat hiện tại chưa lưu');
+  });
+  it('全局切换保存失败时 applyTemplateSnapshotToScope 仍成功并带 postCommitWarning', async () => {
+    mockChatState.current = [];
+    vi.mocked(sanitizeTemplateSnapshotForChat_ACU).mockReturnValueOnce({
+      templateStr: '{"sheet_0":{}}',
+      templateObj: { sheet_0: {} },
+    } as any);
+    vi.mocked(saveSettings_ACU).mockReturnValueOnce({ saved: false, storageType: 'memory', code: 'settings_loading', warning: '设置仍在加载中' } as any);
+    const result: any = await applyTemplateSnapshotToScope_ACU('{"sheet_0":{}}', { scope: 'global' });
+    expect(result.saved).toBe(true);
+    expect(result.postCommitWarning).toContain('设置仍在加载中');
   });
 });
 
@@ -1057,6 +1096,46 @@ describe('applyChatTemplateSnapshotWithReconciliation_ACU', () => {
     }));
   });
 
+  it('pristine 模板协调与保存期间暴露在途状态，waitForActiveChatTemplateReconciliation_ACU 等其完全结束后返回', async () => {
+    const legacyCandidate = {
+      mate: { type: 'chatSheets', version: 1 },
+      sheet_randomA: { ...candidate.sheet_live, uid: 'sheet_randomA', name: '背包' },
+    };
+    switchModeMocks.resolveTemplateSwitchMode.mockReturnValue({ mode: 'pristine' } as any);
+    vi.mocked(sanitizeTemplateSnapshotForChat_ACU).mockReturnValue({ templateObj: legacyCandidate, templateStr: JSON.stringify(legacyCandidate) } as any);
+    vi.mocked(loadTableStateFromFramesV2_ACU).mockResolvedValue(null);
+    vi.mocked(reconcileChatTemplate_ACU).mockImplementation(async ({ templateData }: any) => ({
+      candidateData: templateData,
+      sheetChanges: [{ kind: 'introduction', sheetKey: 'sheet_bei_bao', sheetData: templateData.sheet_bei_bao }],
+      deletedSheetKeys: [],
+      blockers: [],
+      audit: [],
+    }) as any);
+    let releaseCommit!: (value: any) => void;
+    let markCommitStarted!: () => void;
+    const commitStarted = new Promise<void>(resolve => { markCommitStarted = resolve; });
+    vi.mocked(commitCurrentFloorTemplateScopeOnly_ACU).mockImplementationOnce(() => new Promise(resolve => {
+      releaseCommit = resolve;
+      markCommitStarted();
+    }));
+
+    expect(hasActiveChatTemplateReconciliation_ACU()).toBe(false);
+    const applyPromise = applyChatTemplateSnapshotWithReconciliation_ACU(legacyCandidate);
+    await commitStarted;
+    expect(hasActiveChatTemplateReconciliation_ACU()).toBe(true);
+
+    let waiterDone = false;
+    const waitPromise = waitForActiveChatTemplateReconciliation_ACU().then(() => { waiterDone = true; });
+    await Promise.resolve();
+    expect(waiterDone).toBe(false);
+
+    releaseCommit({ saved: true, mode: 'scope_only' });
+    const [applyResult] = await Promise.all([applyPromise, waitPromise]);
+    expect(applyResult).toMatchObject({ saved: true });
+    expect(waiterDone).toBe(true);
+    expect(hasActiveChatTemplateReconciliation_ACU()).toBe(false);
+  });
+
   it.each([
     ['空表名', ['', '有效表'], 'empty_name'],
     ['canonical 重名', [' Inventory ', 'inventory'], 'duplicate_canonical_name'],
@@ -1308,6 +1387,23 @@ describe('applyChatTemplateSnapshotWithReconciliation_ACU', () => {
     expect(result).toMatchObject({ saved: true });
     expect(reloadStorageProvider).toHaveBeenCalled();
   });
+  it('提交恢复到历史 key 时运行时按实际落盘 key 发布', async () => {
+    vi.mocked(sanitizeTemplateSnapshotForChat_ACU).mockReturnValue({ templateObj: candidate, templateStr: JSON.stringify(candidate) } as any);
+    vi.mocked(loadTableStateFromFramesV2_ACU).mockResolvedValue({ mate: { type: 'chatSheets', version: 1 } } as any);
+    vi.mocked(reconcileChatTemplate_ACU).mockResolvedValue({ candidateData: candidate, sheetChanges: [{ kind: 'introduction', sheetKey: 'sheet_live', sheetData: candidate.sheet_live }], deletedSheetKeys: [], blockers: [], audit: [] } as any);
+    vi.mocked(commitCurrentFloorTemplateChanges_ACU).mockResolvedValue({
+      saved: true, mode: 'v2_commit', sheetKeyRedirects: [{ requestedKey: 'sheet_live', sheetKey: 'sheet_old', uid: 'old-uid' }],
+    } as any);
+
+    const result = await applyChatTemplateSnapshotWithReconciliation_ACU(candidate);
+
+    expect(result).toMatchObject({ saved: true, runtimeReady: true });
+    const published = vi.mocked(_set_currentJsonTableData_ACU).mock.calls.at(-1)?.[0] as any;
+    expect(published.sheet_live).toBeUndefined();
+    expect(published.sheet_old).toMatchObject({ uid: 'old-uid', name: '背包', sourceData: { tableAliases: ['sheet_live'] } });
+  });
+
+
 
   it('原生模式将 native 契约传给协调与提交，且不触发 SQLite runtime 重建', async () => {
     vi.mocked(isSqliteMode).mockReturnValue(false);

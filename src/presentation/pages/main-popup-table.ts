@@ -132,20 +132,7 @@ export function generateTableTabHTML(): string {
                         </div>
                         <hr>
                         <div style="margin-top: 15px; padding: 12px; border: 1px solid var(--acu-border-2); border-radius: 8px; background: var(--acu-bg-2);">
-                            <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap;">
-                                <div style="flex: 1 1 280px; min-width: 240px;">
-                                    <label for="${SCRIPT_ID_PREFIX_ACU}-worldbook-summary-vector-index-mode-enabled" style="font-weight: 600; margin-bottom: 4px; display: flex; align-items: center; gap: 8px; cursor: pointer;">
-                                        <input type="checkbox" id="${SCRIPT_ID_PREFIX_ACU}-worldbook-summary-vector-index-mode-enabled" style="width: 14px; height: 14px; cursor: pointer;">
-                                        <span>Bật phương án giao hỏa tăng cường vector hỗn hợp</span>
-                                    </label>
-                                    <small class="notes">Khi bật, chỉ mục vector ngoài sẽ tự tích lũy theo cập nhật bảng kỷ yếu; lịch sử trò chuyện chỉ lưu manifest, phân đoạn vector ghi vào /user/files. Cấu hình Embedding, Rerank và tham số truy hồi ở bên dưới.</small>
-                                </div>
-                                <label id="${SCRIPT_ID_PREFIX_ACU}-worldbook-vector-memory-enabled-toggle-row" style="display: none; align-items: center; gap: 8px; margin: 0; white-space: nowrap;">
-                                    <input type="checkbox" id="${SCRIPT_ID_PREFIX_ACU}-worldbook-vector-memory-enabled">
-                                    <span>Bật bộ nhớ vector</span>
-                                </label>
-                            </div>
-                            <div id="${SCRIPT_ID_PREFIX_ACU}-worldbook-vector-memory-config-block" style="display: none; margin-top: 12px;">
+                            <div id="${SCRIPT_ID_PREFIX_ACU}-worldbook-vector-memory-config-block">
                                 <div class="acu-section" style="margin-bottom: 12px;">
                                     <div class="acu-section-title">Tham số chỉ mục kỷ yếu chế độ giao hỏa</div>
                                     <div class="acu-grid-auto">
@@ -186,7 +173,7 @@ export function generateTableTabHTML(): string {
                                         <div class="acu-col-sm">
                                             <label for="${SCRIPT_ID_PREFIX_ACU}-worldbook-vector-memory-rolling-delta-fold-threshold">Ngưỡng gộp tăng dần cuộn K</label>
                                             <input type="number" id="${SCRIPT_ID_PREFIX_ACU}-worldbook-vector-memory-rolling-delta-fold-threshold" min="1" step="1" placeholder="15" disabled>
-                                            <small class="notes">Chỉ giữ để tương thích cấu hình cũ; không có hiệu lực cho đến khi ghi tăng dần cuộn khôi phục ngữ nghĩa phát hành an toàn của V2.</small>
+                                            <small class="notes">Chỉ dùng để tương thích cấu hình cũ, hiện không có hiệu lực.</small>
                                         </div>
                                         <div class="acu-col-sm">
                                             <label for="${SCRIPT_ID_PREFIX_ACU}-worldbook-vector-memory-namespace">Tiền tố không gian tên chỉ mục</label>
@@ -296,7 +283,7 @@ export function generateTableTabHTML(): string {
                                         <div class="acu-col-sm">
                                             <label for="${SCRIPT_ID_PREFIX_ACU}-worldbook-vector-memory-keyword-generation-max-attempts">Số lần thử tối đa khi tạo từ khóa</label>
                                             <input type="number" id="${SCRIPT_ID_PREFIX_ACU}-worldbook-vector-memory-keyword-generation-max-attempts" min="1" step="1" placeholder="3">
-                                            <small class="notes">Khi tạo từ khóa thất bại sẽ quay về dùng chính nội dung người dùng nhập để truy hồi, không chặn việc gửi gốc.</small>
+                                            <small class="notes">Khi tạo từ khóa thất bại, tự dùng nguyên văn của bạn để truy hồi trí nhớ, không ảnh hưởng việc gửi.</small>
                                         </div>
                                     </div>
                                 </div>

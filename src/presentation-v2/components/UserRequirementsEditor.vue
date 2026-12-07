@@ -1,6 +1,6 @@
 <template>
   <section class="acu-requirements-editor" aria-label="Sửa yêu cầu người dùng">
-    <p class="acu-requirements-editor__hint">Mỗi thẻ là một yêu cầu của người dùng; bấm thêm thẻ rồi nhập trực tiếp. Khi lưu sẽ tự chuyển thành mảng chuỗi.</p>
+    <p class="acu-requirements-editor__hint">Mỗi thẻ là một yêu cầu người dùng, bấm thêm mới rồi điền trực tiếp là được.</p>
     <div v-for="(item, index) in items" :key="index" class="acu-requirements-editor__row">
       <label :for="`acu-requirement-${editorId}-${index}`">Yêu cầu {{ index + 1 }}</label>
       <AcuTextarea

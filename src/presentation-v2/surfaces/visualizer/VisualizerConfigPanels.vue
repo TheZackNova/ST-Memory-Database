@@ -2,7 +2,7 @@
   <div class="acu-viz-config" data-acu-visualizer-config>
     <AcuPanel
       title="Thông tin cơ bản và định nghĩa cột"
-      description="Sửa tên bảng và tên cột tại đây. AI hiểu các trường theo những tên này; nếu kết quả điền bảng nhầm trường, hãy kiểm tra ở đây trước."
+      description="Sửa tên bảng và tên cột ở đây. AI hiểu các cột theo những tên này, nếu cứ điền sai cột thì kiểm tra ở đây trước."
     >
       <div class="acu-viz-config__grid">
         <AcuFormRow label="Tên bảng">
@@ -53,7 +53,7 @@
 
     <AcuPanel
       title="Tham số cập nhật tự động"
-      description="Chỉnh phạm vi và tần suất cập nhật tự động của bảng hiện tại tại đây. Khi không chắc dùng -1; muốn tắt cập nhật tự động của bảng hiện tại thì đặt tần suất cập nhật là 0."
+      description="Chỉnh phạm vi và tần suất cập nhật tự động của bảng hiện tại. Không chắc thì điền -1; muốn tắt cập nhật tự động hãy đặt tần suất là 0."
     >
       <div class="acu-viz-config__grid acu-viz-config__grid--three">
         <AcuFormRow label="Số tầng ngữ cảnh">
@@ -114,7 +114,7 @@
       <AcuFormRow
         v-if="config.isSQLite.value"
         label="Mẫu dữ liệu gửi khi điền bảng"
-        hint="Tính năng nâng cao: chỉ thay phần “dữ liệu hiện tại” gửi cho AI điền bảng. Nên SELECT thẳng row_id và các trường cần thiết; hệ thống sẽ mở kết quả nhiều cột thành các dòng bản ghi dạng “trường: giá trị”. Để trống thì tiếp tục dùng “Số hàng mới nhất gửi đi”."
+        hint="Chức năng nâng cao: dùng SQL tùy chỉnh để lọc dữ liệu hiện tại gửi cho AI điền bảng, để trống thì vẫn gửi theo “Số hàng mới nhất gửi đi”."
       >
         <AcuTextarea
           :model-value="updateConfig.sendRowsSqlTemplate"
@@ -128,7 +128,7 @@
 
     <AcuPanel
       title="Prompt kích hoạt AI"
-      description="Viết mô tả bảng và từ kích hoạt thêm/sửa/xóa cho AI tại đây. Khi AI không thêm, cập nhật hoặc xóa như mong đợi, hãy kiểm tra các văn bản này có rõ ràng không."
+      description="Mô tả bảng và quy tắc thêm/xóa/sửa viết cho AI. Khi AI sửa bảng không như mong đợi, hãy kiểm tra ở đây đã viết rõ chưa."
     >
       <div class="acu-viz-config__prompts">
         <AcuFormRow label="Mô tả bảng">
@@ -177,7 +177,7 @@
     <AcuPanel
       v-if="config.isSQLite.value"
       title="Định nghĩa DDL"
-      description="Bảng SQLite duy trì câu lệnh tạo bảng tại đây. Khi tiêu đề cột và CREATE TABLE không khớp, SQL có thể báo lỗi hoặc ghi nhầm cột."
+      description="Chế độ SQLite điền cú pháp SQL ở đây. Không khớp tiêu đề bảng phía trên thì điền bảng có thể báo lỗi hoặc ghi sai cột."
     >
       <AcuFormRow label="Câu lệnh CREATE TABLE">
         <AcuTextarea
@@ -201,7 +201,7 @@
 
     <AcuPanel
       title="Cấu hình chèn vào Sổ thế giới"
-      description="Điều khiển bảng này có vào Sổ thế giới không, được ghi thành những mục nào và đặt ở vị trí nào. Kiểm tra ở đây khi nội dung Sổ thế giới thiếu, trùng lặp hoặc sai vị trí."
+      description="Điều chỉnh bảng này có ghi vào sổ thế giới không, ghi thành những mục nào và vị trí đặt. Khi sổ thế giới thiếu, trùng hoặc sai vị trí hãy kiểm tra ở đây."
     >
       <div class="acu-viz-config__toggles">
         <AcuCheckbox
@@ -333,7 +333,7 @@
     <AcuPanel
       v-if="config.fixedConfigEnabled.value"
       title="Cấu hình chèn mục cố định"
-      description="Điều khiển vị trí của các mục cố định như 总结表, 总体大纲, 重要人物表. Kiểm tra ở đây khi mục cố định bị trùng hoặc sai thứ tự."
+      description="Điều chỉnh vị trí các mục cố định như bảng kỷ yếu, dàn ý tổng, bảng nhân vật quan trọng. Khi trùng hoặc sai thứ tự hãy kiểm tra ở đây."
     >
       <PlacementEditor
         title="Vị trí mục chính cố định"
@@ -353,7 +353,7 @@
     <AcuPanel
       v-if="config.specialIndex.value.enabled"
       title="Tự động đánh số chỉ mục mã"
-      description="Dùng để duy trì các mã dạng AM0001 trong 总结表, 总体大纲. Khi bật sẽ tự động sắp xếp lại; khi tắt bạn phải tự giữ tính duy nhất và thứ tự."
+      description="Điều chỉnh mã dạng AM0001 trong bảng kỷ yếu, dàn ý tổng. Khi bật sẽ tự đánh số lại, khi tắt phải tự bảo đảm không trùng không lộn."
     >
       <div class="acu-viz-config__toggles">
         <AcuCheckbox

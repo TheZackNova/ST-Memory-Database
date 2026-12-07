@@ -1,4 +1,6 @@
 import { getHostRequestHeaders_ACU } from '../../data/gateways/ai-gateway';
+import { abortWithReason_ACU, getAbortReason_ACU } from '../../shared/abort-signal';
+import { isTauriTavernHost_ACU } from '../../shared/host-detect';
 import { WORLD_SIMULATION_WEB_PROVIDERS_ACU, type WorldSimulationWebProvider_ACU, type WorldSimulationWebResearchSettings_ACU } from './model';
 
 export type WorldSimulationEncyclopediaSource_ACU = 'wikipedia_zh' | 'wikipedia_en' | 'moegirl';
@@ -29,10 +31,32 @@ export function evaluateWorldSimulationWebUrl_ACU(raw: string, extra: string): s
 export class WorldSimulationWebClient_ACU {
   constructor(private readonly fetcher: typeof fetch = (input, init) => globalThis.fetch(input, init)) {}
   private async fetch_ACU(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-    const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 20000);
-    try { return await this.fetcher(input, { ...init, signal: controller.signal }); } finally { clearTimeout(timer); }
+    const controller = new AbortController();
+    const outerSignal = init?.signal ?? null;
+    const onOuterAbort = () => abortWithReason_ACU(controller, getAbortReason_ACU(outerSignal, '请求已中止'));
+    if (outerSignal?.aborted) {
+      onOuterAbort();
+    } else if (outerSignal) {
+      outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+    }
+    const timer = setTimeout(() => {
+      const timeoutError = new Error('请求超时（20s）');
+      timeoutError.name = 'TimeoutError';
+      abortWithReason_ACU(controller, timeoutError);
+    }, 20000);
+    try {
+      return await this.fetcher(input, { ...init, signal: controller.signal });
+    } catch (error) {
+      if (controller.signal.aborted) throw getAbortReason_ACU(controller.signal, '请求已中止');
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      outerSignal?.removeEventListener('abort', onOuterAbort);
+    }
   }
   private async visit_ACU(url: string): Promise<{ ok: true; text: string } | { ok: false; note: string }> {
+    // TauriTavern 只提供 /api/search/searxng，其余转发路径直接报告宿主不支持。
+    if (isTauriTavernHost_ACU()) return { ok: false, note: 'host-unsupported:/api/search/visit' };
     try { const response = await this.fetch_ACU('/api/search/visit', { method: 'POST', headers: { ...getHostRequestHeaders_ACU(), 'Content-Type': 'application/json' }, body: JSON.stringify({ url, html: true }) }); return response.ok ? { ok: true, text: await response.text() } : { ok: false, note: `http-${response.status}` }; } catch (error) { return { ok: false, note: error instanceof Error ? error.message : String(error) }; }
   }
   async searchEncyclopedia(source: WorldSimulationEncyclopediaSource_ACU, query: string): Promise<{ hits: WorldSimulationWebHit_ACU[]; note: string }> {
@@ -62,6 +86,7 @@ export class WorldSimulationWebClient_ACU {
     }
     const endpoint = settings.searchProvider === 'searxng' ? '/api/search/searxng' : `/api/search/${settings.searchProvider}`;
     if (settings.searchProvider === 'searxng' && !settings.searxngBaseUrl.trim()) return { hits: [], note: 'searxng-unconfigured' };
+    if (settings.searchProvider !== 'searxng' && isTauriTavernHost_ACU()) return { hits: [], note: `host-unsupported:${endpoint}` };
     try {
       const response = await this.fetch_ACU(endpoint, { method: 'POST', headers: { ...getHostRequestHeaders_ACU(), 'Content-Type': 'application/json' }, body: JSON.stringify(settings.searchProvider === 'searxng' ? { baseUrl: settings.searxngBaseUrl.trim(), query: trimmed } : { query: trimmed }) });
       if (!response.ok) return { hits: [], note: `http-${response.status}` };

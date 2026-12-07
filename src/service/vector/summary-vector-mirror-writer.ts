@@ -14,6 +14,7 @@ import {
 import { EmbeddingBatchExecutionError_ACU } from './summary-vector-embedding-batches';
 
 import { saveChatToHostStrict_ACU } from '../../data/gateways/chat-gateway';
+import { absorbOwnTableSave_ACU, getTableReplayGeneration_ACU } from '../../shared/table-replay-generation';
 import { getChatArray_ACU } from '../../data/gateways/chat-gateway';
 import { currentChatFileIdentifier_ACU, currentJsonTableData_ACU, getCurrentIsolationKey_ACU } from '../runtime/state-manager';
 import {
@@ -393,12 +394,19 @@ export async function flushSummaryVectorMirrorNow_ACU(options: {
         } catch (error: any) {
             const embeddingError = error instanceof EmbeddingBatchExecutionError_ACU ? (error as any).cause : error;
             const message = error?.message || String(error || 'embedding thất bại');
-            const credential = isVectorEmbeddingError_ACU(embeddingError)
-                && (Number((embeddingError as any).httpStatus) === 401 || Number((embeddingError as any).httpStatus) === 403);
+            const terminalKinds = new Set(['credential', 'request', 'provider-contract']);
+            const isEmbeddingErr = isVectorEmbeddingError_ACU(embeddingError);
+            const credential = isEmbeddingErr
+                && (embeddingError.kind === 'credential'
+                    || Number((embeddingError as any).httpStatus) === 401
+                    || Number((embeddingError as any).httpStatus) === 403);
+            const retryability: 'retryable' | 'terminal' = (isEmbeddingErr && terminalKinds.has(embeddingError.kind)) || credential
+                ? 'terminal'
+                : 'retryable';
             return emptyResult_ACU({
                 reason: credential ? 'embedding_unauthorized' : 'embedding_failed',
                 errors: [message],
-                retryability: 'retryable',
+                retryability,
                 ...(credential ? {
                     credentialFingerprint: hashUserInput_ACU([
                         String(config.embeddingEndpoint || '').trim(),
@@ -499,7 +507,10 @@ export async function flushSummaryVectorMirrorNow_ACU(options: {
                     writtenDeltaCount += 1;
                 }
                 if (writtenDeltaCount === 0) return;
+                // 镜像帧不参与表格回放：自身保存成功后吸收代次，表格回放快照仍按帧内容指纹校验。
+                const generationBeforeSave = getTableReplayGeneration_ACU();
                 await saveChatToHostStrict_ACU();
+                absorbOwnTableSave_ACU(generationBeforeSave);
             });
         });
     } catch (error: any) {

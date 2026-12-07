@@ -13,7 +13,7 @@
 ## 本地打包与发布
 - 本地打包入口是 `package.json` 的 `build` 脚本；在当前工作区直接执行，不为范围明确的发布另建隔离工作区或委派子代理。PowerShell 命令：`$env:ACU_BUILD_VERSION='1.2.9'; & npm.cmd run build`。未要求升级版本时保持安装版本 1.2.9，不使用 package.json 的 1.0.0 作为安装版本。
 - 构建会同步根目录 `index.js` 与 `酒馆助手脚本-龙血玄黄·数据库.json`；提交前核对脚本语法、版本头及 JSON 的 `content` 与 `index.js` 完全一致。
-- 发布暂存直接执行 `git add -A`；`dist/` 是构建中间目录，不纳入发布提交。已有被跟踪的 dist 产物会被 add all 暂存，因此紧接着执行 `git restore --staged -- dist/`，仅排除暂存，不删除或还原本地产物。
+- 发布暂存直接执行 `git add -A`；`dist/` 是构建中间目录，已被 `.gitignore` 忽略且不再受 Git 跟踪（`dist/index.bundle.js` 已移出跟踪），add all 不会暂存它。不要重新 `git add -f` dist 产物；发布产物仅为根目录 `index.js` 与安装 JSON。
 - `AGENTS.md` 是项目规则文档；因根目录 Markdown 被忽略，明确需要提交规则时仅对该文件使用 `git add -f -- AGENTS.md`，不强制添加其他忽略文件。
 - 助手明确授权发布后，直接完成本地打包、产物核验、`git add -A` 全量暂存（排除 `dist`）、提交和推送，不重复询问已明确的流程。提交推送到 `main`；同版本发布按授权覆盖标签 `naiv1.2.9`。覆盖标签使用远端旧标签对象的 `--force-with-lease`，主分支不强推。
 - 推送前核对暂存文件清单及远端基线；推送后回读远端 `main` 与标签的 peeled commit，二者须指向本次提交。远端并发变化或合并冲突时停止，不擅自改写业务代码解决冲突。

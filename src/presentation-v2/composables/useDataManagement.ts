@@ -4,7 +4,7 @@
  * v2 页面只依赖本 composable；旧 settings / chat / worldbook / template service
  * 调用集中在这里，避免 Vue 组件跨进旧 presentation 层。
  */
-import { computed, reactive, ref } from 'vue';
+import { computed, getCurrentScope, onScopeDispose, reactive, ref } from 'vue';
 import { DEFAULT_MERGE_SUMMARY_PROMPT_ACU, DEFAULT_MERGE_SUMMARY_PROMPT_SQL_ACU } from '../../shared/defaults-json.js';
 import { normalizeIsolationCode_ACU } from '../../shared/data-constants';
 import { ensureSheetOrderNumbers_ACU, logError_ACU, parseTableTemplateJson_ACU } from '../../shared/utils';
@@ -18,6 +18,7 @@ import {
   saveSettings_ACU,
   switchIsolationProfile_ACU,
 } from '../../service/settings/settings-service';
+import { getProfileRecoveryCodes_ACU, subscribeProfileRecovery_ACU } from '../../service/settings/profile-recovery-state';
 import { cleanupLegacyIsolationProfiles_ACU } from '../../service/settings/legacy-isolation-cleanup-service';
 import { normalizeResetDefaultsOptions, hasSelectedResetDefaultsOption, resetAllDefaults_ACU, type ResetDefaultsCleanupOptions } from '../../service/table/reset-defaults-service';
 import { getCurrentStorageMode, isSqliteMode } from '../../service/table/storage-mode';
@@ -31,7 +32,20 @@ import { sanitizeChatSheetsObject_ACU } from '../../service/template/chat-scope'
 import { buildCurrentTableCheckpoint_ACU, parseTableCheckpointFile_ACU, restoreTableCheckpointToLatestAi_ACU, type TableCheckpointFileV1_ACU } from '../../service/table/table-checkpoint-transfer';
 import { buildRegisteredMixedStorageSnapshotTransfer_ACU, commitRegisteredMixedStorageDecision_ACU, getActiveMixedStorageDecisionSummary_ACU, type MixedStorageDecisionSummary_ACU } from '../../service/table/mixed-storage-decision-registry';
 import type { MixedStorageCommitAction_ACU } from '../../shared/models/mixed-storage-commit-action';
-import { commitPreparedV2Recovery_ACU, prepareV2Recovery_ACU, scanV2IsolationDiagnostics_ACU, type CommitPreparedV2RecoveryOptions_ACU, type V2IsolationDiagnostic_ACU, type V2RecoverySummary_ACU } from '../../service/table/table-v2-recovery-service';
+import {
+  commitPreparedV2Recovery_ACU,
+  exportCurrentChatRawV2FramesBackup_ACU,
+  prepareV2Recovery_ACU,
+  scanV2IsolationDiagnostics_ACU,
+  type CommitPreparedV2RecoveryOptions_ACU,
+  type V2IsolationDiagnostic_ACU,
+  type V2RecoverySummary_ACU,
+} from '../../service/table/table-v2-recovery-service';
+import {
+  formatErrorDetail,
+  formatResetDefaultsStep,
+  formatStorageModeLabel,
+} from '../copy/error-enum-labels';
 import { useToastStore } from '../stores/toast-store';
 
 export type DataMgmtMessageKind = 'info' | 'success' | 'warning' | 'error';
@@ -61,6 +75,10 @@ function normalizeRetainRecentLayers(value: unknown): number {
   if (!Number.isFinite(n) || n < 0) return 0;
   return Math.floor(n);
 }
+
+/** 保留层数为 0（不压缩）时，AI 楼层达到该数量即提示开启保留：回放与扫描成本随楼层线性增长。 */
+export const RETAIN_RECENT_LAYERS_HINT_THRESHOLD_ACU = 1000;
+const RETAIN_RECENT_LAYERS_DEFAULT_HINT_ACU = 'Sau khi cập nhật tự động xong, dữ liệu tiện ích ở các tầng cũ vượt phạm vi giữ lại sẽ bị dọn; không ảnh hưởng nội dung trò chuyện.';
 
 async function readFileText(file: File): Promise<string> {
   return new Promise<string>((resolve, reject) => {
@@ -134,6 +152,11 @@ export function useDataManagement() {
   const v2RecoverySummary = ref<V2RecoverySummary_ACU | null>(null);
   const v2IsolationDiagnostics = ref<V2IsolationDiagnostic_ACU[]>([]);
   const isolationHistory = ref<string[]>([]);
+  const profileRecoveryCodes = ref<string[]>(getProfileRecoveryCodes_ACU() || []);
+  const unsubscribeProfileRecovery = subscribeProfileRecovery_ACU(codes => {
+    profileRecoveryCodes.value = codes ? [...codes] : [];
+  });
+  if (getCurrentScope()) onScopeDispose(unsubscribeProfileRecovery);
   const deleteRange = reactive({
     startFloor: 1 as number | string,
     endFloor: '' as number | string,
@@ -163,6 +186,11 @@ export function useDataManagement() {
     if (end) return `Đến tầng AI thứ ${end}`;
     return 'Tất cả tầng AI';
   });
+  const retainRecentLayersHint = computed(() => (
+    retainRecentLayers.value === 0 && aiMessageCount.value >= RETAIN_RECENT_LAYERS_HINT_THRESHOLD_ACU
+      ? `Cuộc trò chuyện hiện tại đã có ${aiMessageCount.value} tầng AI, khi số tầng giữ lại là 0 sẽ không dọn dữ liệu tầng cũ, tải và phát lại sẽ chậm dần theo số tầng; nên đặt số dương (ví dụ 100).`
+      : RETAIN_RECENT_LAYERS_DEFAULT_HINT_ACU
+  ));
   const tableCount = computed(() =>
     currentJsonTableData_ACU && typeof currentJsonTableData_ACU === 'object'
       ? Object.keys(currentJsonTableData_ACU).filter(key => key.startsWith('sheet_')).length
@@ -211,6 +239,7 @@ export function useDataManagement() {
     activeIsolationCode.value = currentCode;
     isolationCode.value = currentCode;
     isolationHistory.value = getDataIsolationHistory_ACU();
+    profileRecoveryCodes.value = getProfileRecoveryCodes_ACU() || [];
     deleteRange.startFloor = settings_ACU.deleteStartFloor || 1;
     deleteRange.endFloor = settings_ACU.deleteEndFloor || '';
     retainRecentLayers.value = normalizeRetainRecentLayers(settings_ACU.retainRecentLayers ?? 100);
@@ -235,15 +264,60 @@ export function useDataManagement() {
       activeIsolationCode.value = targetCode;
       isolationCode.value = targetCode;
       isolationHistory.value = getDataIsolationHistory_ACU();
+    profileRecoveryCodes.value = getProfileRecoveryCodes_ACU() || [];
       message.value = null;
       toast.success(`Đã chuyển sang ${targetCode || 'Dữ liệu mặc định (không cô lập)'}.`);
     } catch (e: any) {
       logError_ACU('[ACU-V2] applyIsolation failed', e);
       message.value = null;
-      toast.error('Chuyển mã cô lập thất bại, xem chi tiết trong nhật ký chạy.');
+      toast.error(`Chuyển định danh cô lập thất bại: ${formatErrorDetail(e)}`);
     } finally {
       busyAction.value = '';
     }
+  }
+
+  async function recoverProfileCode(code: string): Promise<boolean> {
+    if (busyAction.value) return false;
+    const targetCode = normalizeIsolationCode_ACU(code);
+    busyAction.value = 'recover-profile';
+    try {
+      await switchIsolationProfile_ACU(targetCode);
+      refresh();
+      activeIsolationCode.value = targetCode;
+      isolationCode.value = targetCode;
+      message.value = null;
+      toast.success(`Đã khôi phục hồ sơ cấu hình「${targetCode || 'Hồ sơ cấu hình mặc định'}」, bảo vệ ghi cài đặt đã được gỡ.`);
+      return true;
+    } catch (e: any) {
+      logError_ACU('[ACU-V2] recoverProfileCode failed', e);
+      message.value = null;
+      toast.error(`Khôi phục hồ sơ cấu hình thất bại: ${formatErrorDetail(e)}`, { muteable: false });
+      return false;
+    } finally {
+      busyAction.value = '';
+    }
+  }
+
+  async function switchIsolationAndPrepareV2Recovery(targetIsolationKey: string): Promise<void> {
+    if (busyAction.value) return;
+    const targetCode = normalizeIsolationCode_ACU(targetIsolationKey);
+    busyAction.value = 'switch-and-prepare-v2-recovery';
+    try {
+      await switchIsolationProfile_ACU(targetCode);
+      refresh();
+      activeIsolationCode.value = targetCode;
+      isolationCode.value = targetCode;
+      v2RecoverySummary.value = null;
+      v2IsolationDiagnostics.value = await scanV2IsolationDiagnostics_ACU();
+    } catch (e: any) {
+      logError_ACU('[ACU-V2] switchIsolationAndPrepareV2Recovery failed', e);
+      message.value = null;
+      toast.error(`Chuyển phạm vi cô lập thất bại: ${formatErrorDetail(e)}`, { muteable: false });
+      busyAction.value = '';
+      return;
+    }
+    busyAction.value = '';
+    await prepareV2Recovery();
   }
 
   async function removeHistory(code: string): Promise<void> {
@@ -261,6 +335,7 @@ export function useDataManagement() {
         activeIsolationCode.value = '';
         isolationCode.value = '';
         isolationHistory.value = getDataIsolationHistory_ACU();
+    profileRecoveryCodes.value = getProfileRecoveryCodes_ACU() || [];
         message.value = null;
         toast.success(`Đã xóa mã khỏi lịch sử: ${target}; hiện đã chuyển sang dữ liệu mặc định (không cô lập).`);
       } else {
@@ -270,7 +345,7 @@ export function useDataManagement() {
     } catch (e: any) {
       logError_ACU('[ACU-V2] removeHistory failed', e);
       message.value = null;
-      toast.error('Xóa mã lịch sử thất bại, xem chi tiết trong nhật ký chạy.');
+      toast.error(`Gỡ định danh lịch sử thất bại: ${formatErrorDetail(e)}`);
     } finally {
       busyAction.value = '';
     }
@@ -293,7 +368,7 @@ export function useDataManagement() {
     } catch (e: any) {
       logError_ACU('[ACU-V2] cleanupLegacyIsolationProfiles failed', e);
       message.value = null;
-      toast.error('Dọn nhãn cô lập cũ thất bại, xem chi tiết trong nhật ký chạy.');
+      toast.error(`Dọn nhãn cô lập cũ thất bại: ${formatErrorDetail(e)}`);
     } finally {
       busyAction.value = '';
     }
@@ -308,7 +383,7 @@ export function useDataManagement() {
     } catch (e: any) {
       logError_ACU('[ACU-V2] deleteCurrentIsolationEntries failed', e);
       message.value = null;
-      toast.error('Xóa mục chèn thất bại, xem chi tiết trong nhật ký chạy.');
+      toast.error(`Xóa mục chèn thất bại: ${formatErrorDetail(e)}`);
     } finally {
       busyAction.value = '';
     }
@@ -354,7 +429,7 @@ export function useDataManagement() {
     } catch (e: any) {
       logError_ACU('[ACU-V2] exportCombinedSettings failed', e);
       message.value = null;
-      toast.error('Xuất cấu hình gộp thất bại, xem chi tiết trong nhật ký chạy.');
+      toast.error(`Xuất cấu hình gộp thất bại: ${formatErrorDetail(e)}`);
     }
   }
 
@@ -373,7 +448,7 @@ export function useDataManagement() {
     } catch (e: any) {
       logError_ACU('[ACU-V2] exportJsonData failed', e);
       message.value = null;
-      toast.error('Xuất JSON thất bại, xem chi tiết trong nhật ký chạy.');
+      toast.error(`Xuất JSON thất bại: ${formatErrorDetail(e)}`);
     }
   }
 
@@ -461,19 +536,23 @@ export function useDataManagement() {
     try {
       v2RecoverySummary.value = await prepareV2Recovery_ACU();
       const summary = v2RecoverySummary.value;
-      if (summary.status === 'recoverable_repaired_checkpoint') {
-        toast.warning('Phát hiện V2 full checkpoint có thể sửa. Hãy xuất bản sao lưu frame gốc trước, rồi xác nhận cam kết.', { muteable: false, durationMs: 6000 });
+      if (summary.status === 'healthy') {
+        toast.success(summary.message || 'Trạng thái dữ liệu V2 của cuộc trò chuyện hiện tại khỏe mạnh, không cần khôi phục.');
+      } else if (summary.status === 'recoverable_repaired_checkpoint') {
+        toast.warning('Phát hiện checkpoint đầy đủ V2 có thể sửa. Nên xuất bản sao lưu frame dữ liệu gốc trước rồi xác nhận cam kết.', { muteable: false, durationMs: 6000 });
       } else if (summary.status === 'recoverable_orphan_data_replace') {
-        toast.warning('Phát hiện data_replace không có mốc neo. Việc khôi phục này phải được xác nhận rõ ràng hai lần.', { muteable: false, durationMs: 6000 });
+        toast.warning('Phát hiện bản ghi thay thế cả bảng không có mốc neo. Việc khôi phục này phải qua hai lần xác nhận rõ ràng.', { muteable: false, durationMs: 6000 });
       } else if (summary.status === 'recoverable_temporary_sheet_anchor') {
-        toast.warning('Phát hiện phát lại lịch sử phụ thuộc vào việc bổ sung mốc neo bằng Sheet tạm. Hãy cam kết khôi phục để cố định trạng thái tương thích thành integrity_repair checkpoint.', { muteable: false, durationMs: 6000 });
+        toast.warning('Phát hiện phát lại lịch sử phụ thuộc vào việc bổ sung mốc neo bằng bảng tạm. Hãy cam kết khôi phục để cố định trạng thái tương thích thành checkpoint đầy đủ.', { muteable: false, durationMs: 6000 });
       } else if (summary.status === 'recoverable_redundant_full_checkpoint') {
-        toast.warning('Phát hiện nhiều full checkpoint dưới cùng một khóa cô lập (phát lại chỉ nhận cái cuối cùng, các phần tăng thêm trước đó đã mất hiệu lực). Hãy xuất bản sao lưu frame gốc trước, rồi cam kết hội tụ.', { muteable: false, durationMs: 6000 });
+        toast.warning('Phát hiện nhiều checkpoint đầy đủ dưới cùng một khóa cô lập (phát lại chỉ nhận cái cuối cùng, các phần tăng thêm trước đó đã mất hiệu lực). Nên xuất bản sao lưu frame dữ liệu gốc trước rồi cam kết hội tụ.', { muteable: false, durationMs: 6000 });
+      } else if (summary.status === 'recoverable_from_recovery_backup') {
+        toast.warning('Phát hiện dữ liệu V2 có thể phục hồi từ bản sao lưu khôi phục lịch sử. Nên xuất bản sao lưu frame dữ liệu gốc trước rồi xác nhận cam kết.', { muteable: false, durationMs: 6000 });
       } else if (summary.status === 'recoverable_compat_tolerant_replay') {
         if (summary.planId) {
           toast.warning(
             summary.requiresConfirmation
-              ? 'Phát hiện lịch sử trò chuyện chỉ đọc được qua phát lại tương thích khoan dung, và kết quả tương thích có gộp danh tính sheetKey. Sau khi xác nhận có thể cố định thành gốc chuyển tiếp, khôi phục ghi và bắt kịp.'
+              ? 'Phát hiện lịch sử trò chuyện chỉ đọc được qua phát lại tương thích khoan dung, và kết quả tương thích có gộp danh tính bảng. Sau khi xác nhận có thể cố định thành gốc chuyển tiếp, khôi phục ghi và bắt kịp.'
               : 'Phát hiện lịch sử trò chuyện chỉ đọc được qua phát lại tương thích khoan dung (ghi/bắt kịp bị từ chối). Hãy cam kết cố định để ghi kết quả phát lại tương thích thành gốc chuyển tiếp có thể phát lại nghiêm ngặt.',
             { muteable: false, durationMs: 6000 },
           );
@@ -481,7 +560,7 @@ export function useDataManagement() {
           toast.warning(summary.message, { muteable: false, durationMs: 8000 });
         }
       } else if (summary.status === 'unrecoverable_late_checkpoint_artifacts') {
-        toast.warning('Phát hiện cả hai phía của checkpoint muộn hơn đều có V2 artifact. Tự động dời lên sẽ thay đổi ngữ nghĩa phát lại hậu tố; hãy xuất bản sao lưu khôi phục trước rồi đối chiếu thủ công.', { muteable: false, durationMs: 6000 });
+        toast.warning('Phát hiện cả hai phía của checkpoint muộn hơn đều có bản ghi dữ liệu V2. Tự động dời lên sẽ thay đổi ngữ nghĩa phát lại hậu tố; hãy xuất bản sao lưu frame dữ liệu gốc trước rồi đối chiếu thủ công.', { muteable: false, durationMs: 6000 });
       } else {
         toast.warning(summary.message, { muteable: false, durationMs: 6000 });
       }
@@ -496,22 +575,36 @@ export function useDataManagement() {
 
   function exportV2RecoveryBackups(): void {
     const isolationKey = getCurrentIsolationKey_ACU();
-    const backups = getChatArray_ACU().flatMap((message: any, messageIndex: number) => {
-      if (message?.is_user) return [];
-      const backup = readIsolatedTagData_ACU(message, isolationKey)?.recoveryBackup;
-      return backup ? [{ messageIndex, backup: JSON.parse(JSON.stringify(backup)) }] : [];
-    });
-    if (backups.length === 0) {
-      toast.warning('Mã cô lập hiện tại không có bản sao lưu frame gốc khôi phục V2 nào để xuất.');
-      return;
-    }
     try {
+      const chat = getChatArray_ACU();
+      const rawFramesBackup = exportCurrentChatRawV2FramesBackup_ACU(isolationKey, chat);
       const chatName = String(currentChatFileIdentifier_ACU || 'current_chat').replace(/[\/:*?"<>|]+/g, '_');
-      downloadJson(`TavernDB_v2_recovery_backups_${chatName}_${formatCheckpointExportTimestamp()}.json`, { version: 1, isolationKey, backups });
-      toast.success(`Đã xuất ${backups.length} bản sao lưu frame gốc khôi phục V2.`);
+      if (rawFramesBackup.frameCount > 0) {
+        downloadJson(
+          `TavernDB_v2_raw_frames_backup_${chatName}_${formatCheckpointExportTimestamp()}.json`,
+          rawFramesBackup,
+        );
+        toast.success(`Đã xuất bản sao lưu ${rawFramesBackup.frameCount} frame dữ liệu V2 gốc của phạm vi cô lập hiện tại.`);
+        return;
+      }
+
+      const legacyRecoveryBackups = (Array.isArray(chat) ? chat : []).flatMap((message: any, messageIndex: number) => {
+        if (message?.is_user) return [];
+        const backup = readIsolatedTagData_ACU(message, isolationKey)?.recoveryBackup;
+        return backup ? [{ messageIndex, backup: JSON.parse(JSON.stringify(backup)) }] : [];
+      });
+      if (legacyRecoveryBackups.length === 0) {
+        toast.warning('Phạm vi cô lập hiện tại không có frame dữ liệu V2 gốc hay bản sao lưu khôi phục nào để xuất.');
+        return;
+      }
+      downloadJson(
+        `TavernDB_v2_recovery_backups_${chatName}_${formatCheckpointExportTimestamp()}.json`,
+        { version: 1, isolationKey, backups: legacyRecoveryBackups },
+      );
+      toast.success(`Đã xuất ${legacyRecoveryBackups.length} bản sao lưu khôi phục V2.`);
     } catch (e: any) {
       logError_ACU('[ACU-V2] exportV2RecoveryBackups failed', e);
-      toast.error(`Xuất sao lưu khôi phục V2 thất bại: ${e?.message || 'Lỗi không xác định'}`);
+      toast.error(`Xuất bản sao lưu frame dữ liệu V2 gốc thất bại: ${formatErrorDetail(e)}`);
     }
   }
 
@@ -574,7 +667,7 @@ export function useDataManagement() {
         ? ['Thiếu hậu điều kiện khôi phục']
         : [
             !postCondition.runtimeMatches ? 'Dữ liệu runtime không nhất quán' : '',
-            !postCondition.scopeIsChatOverride ? 'Phạm vi mẫu không phải chat_override' : '',
+            !postCondition.scopeIsChatOverride ? 'Phạm vi mẫu bảng chưa chuyển sang ghi đè cho cuộc trò chuyện hiện tại' : '',
             !postCondition.templateMatches ? 'Snapshot mẫu của cuộc trò chuyện không nhất quán' : '',
             !postCondition.guideMatches ? 'Bảng hướng dẫn không nhất quán' : '',
           ].filter(Boolean);
@@ -584,11 +677,11 @@ export function useDataManagement() {
         ...cleanupWarnings.map(warning => `Dọn dẹp: ${warning}`),
       ];
       const targetMessage = `tin nhắn thứ ${result.restoredMessageIndex! + 1}`;
-      const providerMessage = `Lưu trữ thực tế: ${postCondition?.providerMode || 'Không khả dụng'}`;
+      const providerMessage = `Lưu trữ thực tế: ${postCondition?.providerMode ? formatStorageModeLabel(postCondition.providerMode) : 'không khả dụng'}`;
       if (warnings.length || postConditionFailures.length || providerFallback) {
         const reasons = [
           ...postConditionFailures,
-          providerFallback ? 'Mục tiêu đặt là SQLite, lưu trữ thực tế fallback về native' : '',
+          providerFallback ? 'Mục tiêu đặt là SQLite, nhưng lưu trữ thực tế đã giảm cấp về JSON gốc' : '',
           ...warnings,
         ].filter(Boolean).join('; ');
         toast.warning(`Checkpoint đã khôi phục về ${targetMessage}, nhưng chỉ thành công một phần: ${providerMessage}; ${reasons}.`, { muteable: false, durationMs: 6000 });
@@ -623,7 +716,7 @@ export function useDataManagement() {
       }
       if (!outcome.success) {
         const hardFailures = outcome.failures.filter(f => f.step !== 'derived_refresh');
-        const summary = outcome.failures.map(f => `${f.step}: ${f.error}`).join('; ');
+        const summary = outcome.failures.map(f => `${formatResetDefaultsStep(f.step)}：${f.error}`).join('; ');
         message.value = null;
         if (hardFailures.length > 0) {
           toast.error(hardFailures.some(f => f.compensated)
@@ -644,7 +737,7 @@ export function useDataManagement() {
     } catch (e: any) {
       logError_ACU('[ACU-V2] resetAllDefaults failed', e);
       message.value = null;
-      toast.error('Khôi phục mặc định thất bại, xem chi tiết trong nhật ký chạy.');
+      toast.error(`Khôi phục mặc định thất bại: ${formatErrorDetail(e)}`);
     } finally {
       busyAction.value = '';
     }
@@ -669,7 +762,7 @@ export function useDataManagement() {
     } catch (e: any) {
       logError_ACU('[ACU-V2] overrideLatestLayerWithTemplate failed', e);
       message.value = null;
-      toast.error('Ghi đè mẫu thất bại, xem chi tiết trong nhật ký chạy.');
+      toast.error(`Ghi đè mẫu bảng thất bại: ${formatErrorDetail(e)}`);
     } finally {
       busyAction.value = '';
     }
@@ -719,7 +812,7 @@ export function useDataManagement() {
     } catch (e: any) {
       logError_ACU('[ACU-V2] deleteLocalData failed', e);
       message.value = null;
-      toast.error('Xóa dữ liệu cục bộ thất bại, xem chi tiết trong nhật ký chạy.');
+      toast.error(`Xóa dữ liệu cục bộ thất bại: ${formatErrorDetail(e)}`);
     } finally {
       busyAction.value = '';
     }
@@ -728,18 +821,28 @@ export function useDataManagement() {
   async function applyRangeDeletionOutcome(deletedCount: number, sheetNames: string[] | null = null): Promise<void> {
     if (deletedCount > 0) {
       await loadOrCreateJsonTableFromChatHistory_ACU();
-      if (isSqliteMode()) await reloadStorageProvider();
+      let sqliteReloadWarning = '';
+      if (isSqliteMode()) {
+        const reloadResult = await reloadStorageProvider();
+        if (reloadResult && (!reloadResult.ok || reloadResult.degraded)) {
+          sqliteReloadWarning = reloadResult.degraded
+            ? 'nhưng sau khi tải lại runtime SQLite đã giảm cấp về JSON gốc'
+            : 'nhưng tải lại runtime SQLite thất bại';
+        }
+      }
       await refreshMergedDataAndNotify_ACU();
       const worldbookDeleted = await cleanupWorldbookEntriesAfterDataDeletion_ACU();
       refresh();
       const scopeText = sheetNames && sheetNames.length > 0
         ? `Bảng「${sheetNames.join('」「')}」trong ${deletedCount} tin nhắn có dữ liệu`
         : `${deletedCount} tin nhắn chứa dữ liệu cục bộ`;
-      setMessage(
-        message,
-        'success',
-        `Đã xóa ${scopeText}${worldbookDeleted ? `, đồng thời dọn ${worldbookDeleted} mục sổ thế giới` : ''}.`,
-      );
+      const baseText = `Đã xóa ${scopeText}${worldbookDeleted ? `, và dọn ${worldbookDeleted} mục sổ thế giới` : ''}`;
+      if (sqliteReloadWarning) {
+        message.value = null;
+        toast.warning(`${baseText}, ${sqliteReloadWarning}; vui lòng làm mới cuộc trò chuyện và xem「Công cụ nâng cao → Nhật ký chạy」.`, { muteable: false, durationMs: 6000 });
+        return;
+      }
+      setMessage(message, 'success', `${baseText}。`);
       const text = message.value?.text || '';
       message.value = null;
       toast.success(text, { muteable: false });
@@ -792,6 +895,7 @@ export function useDataManagement() {
     busyAction,
     isolationCode,
     isolationHistory,
+    profileRecoveryCodes,
     mixedStorageDecision,
     v2RecoverySummary,
     v2IsolationDiagnostics,
@@ -808,12 +912,15 @@ export function useDataManagement() {
     toggleDeleteSheetKey,
     clearDeleteSheetSelection,
     retainRecentLayers,
+    retainRecentLayersHint,
     rangeLabel,
     aiMessageCount,
     tableCount,
     refresh,
     getCheckpointTargetStorageMode,
     applyIsolation,
+    recoverProfileCode,
+    switchIsolationAndPrepareV2Recovery,
     removeHistory,
     cleanupLegacyIsolationProfiles,
     deleteCurrentIsolationEntries,

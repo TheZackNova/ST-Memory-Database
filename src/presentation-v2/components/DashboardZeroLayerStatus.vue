@@ -18,7 +18,7 @@
     <label for="acu-zero-layer-wi-rounds">Số lượt hội thoại Tầng 0 gần nhất tham gia quét Sổ thế giới (toàn cục, 0 là tắt)</label>
     <AcuInput id="acu-zero-layer-wi-rounds" v-model="worldInfoRounds" type="number" size="sm"
       :min="0" :max="100" :step="1" @change="commitWorldInfoRounds" />
-    <p>Một lượt là một phản hồi AI, các đầu vào người dùng xen giữa cũng được quét; đầu vào của lượt này luôn được quét. Chỉ dùng để kích hoạt mục Sổ thế giới, không vào prompt, có hiệu lực từ lượt sau.</p>
+    <p>Quét vài lượt trò chuyện gần nhất để kích hoạt sổ thế giới (đầu vào của lượt này luôn được quét). Chỉ dùng để kích hoạt mục sổ thế giới, có hiệu lực từ lượt sau.</p>
     <div class="acu-dashboard-zero-layer__actions">
       <AcuButton size="sm" :disabled="locked" @click="refresh">Làm mới trạng thái (chỉ đọc)</AcuButton>
       <AcuButton size="sm" :disabled="locked" @click="status.recover()">Đọc lại và khôi phục giai đoạn đã lưu</AcuButton>
@@ -26,7 +26,7 @@
       <AcuButton size="sm" :disabled="locked || !status.controls.value.canExit" @click="status.exit()">Xác nhận thoát về chế độ thường</AcuButton>
     </div>
     <template v-if="status.controls.value.pendingTurn">
-      <p>Lượt chưa đóng {{ status.controls.value.pendingTurn.turnId }} · {{ pendingPhaseLabel }}: nội dung chưa được lưu. Bỏ qua chỉ ghi là hủy và giữ lại bản ghi, không yêu cầu lại mô hình; lượt viết tiếp nên khôi phục từ bảng Viết tiếp.</p>
+      <p>Lượt trước chưa xong ({{ status.controls.value.pendingTurn.turnId }} · {{ pendingPhaseLabel }}), nội dung chưa được lưu. Bỏ thì chỉ hủy lượt này và giữ bản ghi, không gửi lại yêu cầu; nếu viết tiếp bị gián đoạn hãy ưu tiên khôi phục ở bảng viết tiếp.</p>
       <AcuButton size="sm" :disabled="locked" @click="status.abandon()">Xác nhận bỏ lượt chưa lưu (không gửi lại)</AcuButton>
     </template>
     <p v-if="status.actionError.value" class="acu-dashboard-zero-layer__error" role="alert">{{ status.actionError.value }}</p>
@@ -86,7 +86,7 @@ function commitWorldInfoRounds(value: string | number) {
 }
 const locked = computed(() => status.working.value || status.view.value.status === 'loading');
 const presetOptions = computed(() => presets.presets.filter(item => item.apiMode === 'custom'
-  && !item.apiConfig.useMainApi && !item.apiConfig.sendViaTavern && item.apiConfig.url && item.apiConfig.model)
+  && !item.apiConfig.useMainApi && item.apiConfig.url && item.apiConfig.model)
   .map(item => ({ value: item.name, label: item.name })));
 const enableBlockedReason = computed(() => {
   if (status.working.value) return 'Thao tác Tầng 0 đang chạy, hãy chờ hoàn tất hoặc dừng tác vụ.';
@@ -98,7 +98,7 @@ const enableBlockedReason = computed(() => {
   return '';
 });
 const activationHint = computed(() => !presetOptions.value.length
-  ? 'Hãy cấu hình preset kết nối trực tiếp (endpoint và mô hình) ở trang API, rồi chọn preset và bật “Bật Tầng 0 cho cuộc trò chuyện này”.'
+  ? 'Hãy cấu hình preset tùy chỉnh (endpoint và mô hình) ở trang API trước, rồi chọn preset và bật “Bật Tầng 0 cho cuộc trò chuyện này”.'
   : 'Chọn preset API độc lập cho nội dung, bật “Bật Tầng 0 cho cuộc trò chuyện này”, rồi nhập hành động và gửi lượt logic.');
 const sendBlockedReason = computed(() => {
   if (status.working.value) return 'Thao tác Tầng 0 đang chạy, hãy chờ hoàn tất hoặc dừng tác vụ.';

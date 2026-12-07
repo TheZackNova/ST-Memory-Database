@@ -34,38 +34,44 @@ import {
 export type ApiPresetApiMode_ACU = 'custom' | 'tavern';
 
 /**
- * 提示词后处理（SillyTavern custom_prompt_post_processing）可选值。
- * '' = 未选择：请求体不带该字段，酒馆后端原样透传消息（保留中部的 system 角色）。
- * 缺失/非法值统一归一为 'merge_tools'；插件直连不应用此选项。
+ * 提示词后处理的用户语义值，仅酒馆渠道使用；插件直连保持原始消息。
+ *
+ * 五个选项：
+ * - ''：未选择，不发送 custom_prompt_post_processing，保留消息原状；
+ * - merge_tools：合并连续同角色消息，并保留原生工具事务（默认值）；
+ * - semi：整理对话交替，但不强制补 user 占位；
+ * - strict：整理对话交替，并保证 system 后首先出现 user；
+ * - single：无工具流量时压缩为一条 user 消息。
+ *
+ * semi_tools/strict_tools 是旧线格式，读取时映射回语义值；请求出口会按实际
+ * 原生工具流量自动升级。merge_tools 同时是安全默认值，避免工具事务被后处理剥离。
  */
-export type ApiPromptPostProcessingValue_ACU =
-  | ''
-  | 'merge'
-  | 'semi'
-  | 'strict'
-  | 'single'
-  | 'merge_tools'
-  | 'semi_tools'
-  | 'strict_tools';
+export type ApiPromptPostProcessingValue_ACU = '' | 'merge_tools' | 'semi' | 'strict' | 'single';
 
 export const API_PROMPT_POST_PROCESSING_VALUES_ACU: readonly ApiPromptPostProcessingValue_ACU[] = [
   '',
-  'merge',
+  'merge_tools',
   'semi',
   'strict',
   'single',
-  'merge_tools',
-  'semi_tools',
-  'strict_tools',
 ];
 
 export const API_PROMPT_POST_PROCESSING_DEFAULT_ACU: ApiPromptPostProcessingValue_ACU = 'merge_tools';
 
+const LEGACY_API_PROMPT_POST_PROCESSING_VALUES_ACU: Readonly<Record<string, ApiPromptPostProcessingValue_ACU>> = {
+  merge: 'merge_tools',
+  semi_tools: 'semi',
+  strict_tools: 'strict',
+};
+
 export function normalizePromptPostProcessing_ACU(value: unknown): ApiPromptPostProcessingValue_ACU {
-  // 显式空串保留；缺失/非字符串/非法值使用含工具的合并模式。
+  // 显式空串保留；缺失/非字符串/非法值使用合并模式，工具流量后续自动升级。
   if (typeof value !== 'string') return API_PROMPT_POST_PROCESSING_DEFAULT_ACU;
   const normalized = value.trim();
   if (normalized === '') return '';
+  if (Object.prototype.hasOwnProperty.call(LEGACY_API_PROMPT_POST_PROCESSING_VALUES_ACU, normalized)) {
+    return LEGACY_API_PROMPT_POST_PROCESSING_VALUES_ACU[normalized];
+  }
   return (API_PROMPT_POST_PROCESSING_VALUES_ACU as readonly string[]).includes(normalized)
     ? (normalized as ApiPromptPostProcessingValue_ACU)
     : API_PROMPT_POST_PROCESSING_DEFAULT_ACU;
@@ -111,6 +117,8 @@ export interface ApiPresetApiConfig_ACU {
   promptPostProcessing: ApiPromptPostProcessingValue_ACU;
   /** 接口协议（预设级），见 CustomApiFormat_ACU。 */
   customApiFormat: CustomApiFormat_ACU;
+  /** API工具调用（预设级）：发送前只保留首条消息，其余提示词转为 turn_ 函数；缺省视为开启。 */
+  contextToolTransportEnabled?: boolean;
 }
 
 export interface ApiPreset_ACU {
@@ -162,9 +170,10 @@ export function normalizeApiConfig_ACU(value: any): ApiPresetApiConfig_ACU {
     requestHeaders: typeof source.requestHeaders === 'string' ? source.requestHeaders : '',
     promptPostProcessing: normalizePromptPostProcessing_ACU(source.promptPostProcessing),
     customApiFormat: normalizeCustomApiFormat_ACU(source.customApiFormat),
+    contextToolTransportEnabled: source.contextToolTransportEnabled !== false,
     ...Object.fromEntries(
       Object.entries(source).filter(([key]) =>
-        !['url', 'apiKey', 'model', 'useMainApi', 'requestTimeoutSeconds', 'sendViaTavern', 'max_tokens', 'maxTokens', 'temperature', 'bodyParams', 'excludeBodyParams', 'requestHeaders', 'promptPostProcessing', 'customApiFormat'].includes(key)
+        !['url', 'apiKey', 'model', 'useMainApi', 'requestTimeoutSeconds', 'sendViaTavern', 'max_tokens', 'maxTokens', 'temperature', 'bodyParams', 'excludeBodyParams', 'requestHeaders', 'promptPostProcessing', 'customApiFormat', 'contextToolTransportEnabled'].includes(key)
       )
     ),
   };
@@ -258,6 +267,35 @@ export function getBoundPresetNameForChat_ACU(chatKey?: string): string {
   if (!binding || typeof binding !== 'object') return '';
   const preset = findPresetByName_ACU(settings_ACU.apiPresets, binding.presetName);
   return preset ? preset.name : '';
+}
+
+/** 页面展示与编辑保存共用的活动项：聊天绑定 → 默认预设 → 当前配置匹配。 */
+export function getActiveApiPresetName_ACU(chatKey?: string): string {
+  ensureApiSettingsShape_ACU();
+  const boundName = getBoundPresetNameForChat_ACU(chatKey);
+  if (boundName) return boundName;
+  const defaultPreset = findPresetByName_ACU(settings_ACU.apiPresets, settings_ACU.defaultApiPresetName);
+  if (defaultPreset) return defaultPreset.name;
+  const current = normalizeApiConfig_ACU(settings_ACU.apiConfig);
+  const matched = settings_ACU.apiPresets.find((preset: ApiPreset_ACU) =>
+    preset.apiMode === settings_ACU.apiMode &&
+    preset.tavernProfile === settings_ACU.tavernProfile &&
+    preset.apiConfig.useMainApi === current.useMainApi &&
+    preset.apiConfig.requestTimeoutSeconds === current.requestTimeoutSeconds &&
+    preset.apiConfig.sendViaTavern === current.sendViaTavern &&
+    preset.apiConfig.url === current.url &&
+    preset.apiConfig.apiKey === current.apiKey &&
+    preset.apiConfig.model === current.model &&
+    preset.apiConfig.max_tokens === current.max_tokens &&
+    preset.apiConfig.temperature === current.temperature &&
+    preset.apiConfig.bodyParams === current.bodyParams &&
+    preset.apiConfig.excludeBodyParams === current.excludeBodyParams &&
+    preset.apiConfig.requestHeaders === current.requestHeaders &&
+    preset.apiConfig.promptPostProcessing === current.promptPostProcessing &&
+    preset.apiConfig.customApiFormat === current.customApiFormat &&
+    preset.apiConfig.contextToolTransportEnabled === current.contextToolTransportEnabled
+  );
+  return matched?.name ?? '';
 }
 
 /** 按预设名解析运行配置；空名或悬挂引用返回可断言结果（不静默复用当前配置） */
@@ -541,6 +579,9 @@ export function saveApiPreset_ACU(presetInput: ApiPreset_ACU, originalName = '')
   }
   ensureApiSettingsShape_ACU();
   const snapshot = snapshotApiFields_ACU();
+  // 必须在替换预设、设置默认项及迁移名称之前判断，匹配依据是保存前的配置。
+  const activeBeforeSave = getActiveApiPresetName_ACU();
+  const boundBeforeSave = getBoundPresetNameForChat_ACU();
   const oldName = String(originalName || '').trim();
   const existingByNewName = settings_ACU.apiPresets.findIndex((p: ApiPreset_ACU) => p.name === preset.name);
   if (existingByNewName >= 0 && settings_ACU.apiPresets[existingByNewName].name !== oldName) {
@@ -557,14 +598,10 @@ export function saveApiPreset_ACU(presetInput: ApiPreset_ACU, originalName = '')
     snapshot.persistEnvelopes = renameApiPresetReferences_ACU(oldName, preset.name);
   }
 
-  // [兼容] 保存/重命名的预设是当前聊天活动预设、或当前无活动预设（保存第一个预设）时，
-  // 自动绑定到当前聊天并投影其配置到运行 apiMode/apiConfig/tavernProfile。
-  // 旧 V2 store 的 savePreset 在保存后会对 active preset 重新 setActivePresetForCurrentChat，
-  // service 迁移需保持该语义（事务式：快照之后投影，失败由 finalizeSave 回滚）。
-  const boundName = getBoundPresetNameForChat_ACU();
+  // 编辑活动项时同步运行配置；新建沿用原有自动选择语义。所有修改共用保存与回滚。
   const shouldAutoSelect = !oldName
-    ? !boundName || boundName === preset.name
-    : boundName === oldName || boundName === preset.name;
+    ? !boundBeforeSave || boundBeforeSave === preset.name
+    : activeBeforeSave === oldName || activeBeforeSave === preset.name;
   if (shouldAutoSelect && findPresetByName_ACU(settings_ACU.apiPresets, preset.name)) {
     settings_ACU.apiPresetBindingsByChat[getCurrentChatKey_ACU()] = {
       presetName: preset.name,

@@ -4,6 +4,8 @@
  * 世界书数据管线 单元测试
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { buildNativeEntryDefaults_ACU } from '../../../src/shared/host-compat/entry-format';
+import { projectTableWorldbookForRequest_ACU } from '../../../src/service/worldbook/request-table-worldbook';
 
 // ═══ hoisted mocks ═══
 const {
@@ -159,6 +161,7 @@ vi.mock('../../../src/service/runtime/state-manager', () => ({
 }));
 
 vi.mock('../../../src/data/gateways/worldbook-gateway', () => ({
+  createLorebookReadGuard_ACU: vi.fn(async () => async (_names?: string[]) => {}),
   isWorldbookApiAvailable_ACU: mockIsWorldbookApiAvailable,
   getLorebookEntries_ACU: mockGwGetLorebookEntries,
   getLorebookEntriesRequired_ACU: mockGwGetLorebookEntries,
@@ -512,11 +515,11 @@ describe('getLorebookEntriesByNames_ACU', () => {
     expect(mockGwGetLorebookEntries).toHaveBeenCalledTimes(2);
   });
 
-  it('获取失败时返回空数组', async () => {
+  it('获取失败时传播异常，不伪装为空书且不记录正文', async () => {
     const sensitiveText = '用户输入、提示词和世界书正文都不能泄露';
-    mockGwGetLorebookEntries.mockRejectedValue(new Error(sensitiveText));
-    const result = await getLorebookEntriesByNames_ACU(['书A']);
-    expect(result['书A']).toEqual([]);
+    const error = new Error(sensitiveText);
+    mockGwGetLorebookEntries.mockRejectedValue(error);
+    await expect(getLorebookEntriesByNames_ACU(['书A'])).rejects.toBe(error);
     expect(mockLogWarn).toHaveBeenCalledWith('[Worldbook] 获取世界书条目失败，忽略该书并继续。', {
       phase: 'read_entries',
       attempt: 1,
@@ -534,23 +537,22 @@ describe('getLorebookEntriesByNames_ACU', () => {
     expect(result['书A']).toHaveLength(1);
   });
 
-  it('可用列表读取失败时仍逐书读取', async () => {
-    mockListLorebooks.mockRejectedValue(new Error('list unavailable'));
+  it('可用列表读取失败时停止，不使用未经验证的引用', async () => {
+    const error = new Error('list unavailable');
+    mockListLorebooks.mockRejectedValue(error);
     mockGwGetLorebookEntries.mockResolvedValue([{ uid: 1 }]);
-    const result = await getLorebookEntriesByNames_ACU(['书A']);
-    expect(mockGwGetLorebookEntries).toHaveBeenCalledWith('书A');
-    expect(result['书A']).toHaveLength(1);
+    await expect(getLorebookEntriesByNames_ACU(['书A'])).rejects.toBe(error);
+    expect(mockGwGetLorebookEntries).not.toHaveBeenCalled();
   });
 
-  it('单本读取失败不阻断其他世界书', async () => {
+  it('单本读取失败时不返回部分成功结果', async () => {
     mockListLorebooks.mockResolvedValue(['书A', '书B']);
     mockGwGetLorebookEntries.mockImplementation(async (name: string) => {
       if (name === '书A') throw new Error('not found');
       return [{ uid: 2 }];
     });
-    const result = await getLorebookEntriesByNames_ACU(['书A', '书B']);
-    expect(result['书A']).toEqual([]);
-    expect(result['书B']).toHaveLength(1);
+    await expect(getLorebookEntriesByNames_ACU(['书A', '书B'])).rejects.toThrow('not found');
+    expect(mockGwGetLorebookEntries).not.toHaveBeenCalledWith('书B');
   });
 
   it('空输入返回空对象', async () => {
@@ -666,8 +668,8 @@ describe('getLorebookEntriesStrict_ACU', () => {
     const second = getLorebookEntriesStrict_ACU(['剧情书'], {
       source: 'agent_runtime', validationPolicy: 'trusted_direct', runId: 'run-1', context,
     });
-    await Promise.resolve();
-    releaseRead?.();
+    await vi.waitFor(() => expect(releaseRead).toBeTypeOf('function'));
+    releaseRead!();
     const [firstResult, secondResult] = await Promise.all([first, second]);
 
     expect(mockGwGetLorebookEntries).toHaveBeenCalledTimes(1);
@@ -1506,9 +1508,109 @@ describe('refreshMergedDataAndNotify_ACU', () => {
     expect(result?.mergedData).toEqual(expect.objectContaining({ sheet_0: expect.objectContaining({ name: '冷路径表' }) }));
   });
 
+  it('世界书子写入器失败时准确标记 degraded=true 与 worldbookRefreshFailed=true 并记 logError', async () => {
+    const mergedData = {
+      mate: { type: 'chatSheets', version: 1 },
+      sheet_0: { name: '测试表', content: [['row_id', '列1'], ['1', '值1']] },
+    };
+    mockMergeAllIndependentTables.mockResolvedValue(mergedData);
+    mockGetSortedSheetKeys.mockReturnValue(['sheet_0']);
+    mockReorderDataBySheetKeys.mockReturnValue(mergedData);
+    mockUpdateCustomTableExports.mockRejectedValueOnce(new Error('custom export write failed'));
+
+    const result = await refreshMergedDataAndNotify_ACU();
+
+    expect(result).toMatchObject({
+      degraded: true,
+      worldbookRefreshFailed: true,
+    });
+    expect(mockLogError).toHaveBeenCalledWith(
+      expect.stringContaining('世界书刷新失败'),
+      expect.any(Error),
+    );
+  });
+
+  it('世界书主可读条目写入失败时准确标记 degraded=true 与 worldbookRefreshFailed=true', async () => {
+    const mergedData = {
+      mate: { type: 'chatSheets', version: 1 },
+      sheet_0: { name: '测试表', content: [['row_id', '列1'], ['1', '值1']] },
+    };
+    mockMergeAllIndependentTables.mockResolvedValue(mergedData);
+    mockGetSortedSheetKeys.mockReturnValue(['sheet_0']);
+    mockReorderDataBySheetKeys.mockReturnValue(mergedData);
+    mockGwCreateLorebookEntries.mockRejectedValueOnce(new Error('readable create failed'));
+
+    const result = await refreshMergedDataAndNotify_ACU();
+
+    expect(result).toMatchObject({
+      degraded: true,
+      worldbookRefreshFailed: true,
+    });
+    expect(mockLogError).toHaveBeenCalledWith(
+      expect.stringContaining('世界书刷新失败'),
+      expect.any(Error),
+    );
+  });
+
 });
 
 describe('updateReadableLorebookEntry_ACU', () => {
+  it('用回滚表格重建本次宿主世界书视图，保留非数据库条目和已加载的原对象', async () => {
+    const data = { sheet_0: { name: '测试表', content: [['row_id', '名称'], ['1', '回滚前缀']] } };
+    mockGetSortedSheetKeys.mockReturnValueOnce(['sheet_0']);
+    mockFormatJsonToReadable.mockImplementationOnce((snapshot: any) => ({
+      readableText: snapshot.sheet_0.content[1][1],
+      summaryTable: null, importantPersonsTable: null, outlineTable: null,
+    }));
+    const current = {
+      ...buildNativeEntryDefaults_ACU(), uid: 1, world: 'test-lorebook',
+      comment: 'TavernDB-ACU-ReadableDataTable', content: 'A 的表格', constant: true,
+    };
+    const unrelated = { uid: 2, world: 'test-lorebook', comment: '手写条目', content: '手写设定' };
+    const otherBook = { uid: 1, world: '另一本书', comment: '其他条目', content: '其他设定' };
+    const loaded = { chatLore: [current, unrelated], globalLore: [otherBook] };
+
+    await projectTableWorldbookForRequest_ACU(loaded, async () => data, vi.fn());
+
+    expect(loaded.chatLore.find(entry => entry.uid === 1)?.content).toContain('回滚前缀');
+    expect(loaded.chatLore.find(entry => entry.uid === 1)?.content).not.toContain('A 的表格');
+    expect(loaded.chatLore).toContain(unrelated);
+    expect(loaded.globalLore[0]).toBe(otherBook);
+    expect(current.content).toBe('A 的表格');
+    expect(mockSetCurrentJsonTableData).not.toHaveBeenCalled();
+    expect(mockGwGetLorebookEntries).not.toHaveBeenCalled();
+    expect(mockGwSetLorebookEntries).not.toHaveBeenCalled();
+    expect(mockGwCreateLorebookEntries).not.toHaveBeenCalled();
+    expect(mockGwDeleteLorebookEntries).not.toHaveBeenCalled();
+  });
+
+  it('请求在投影期间取消时不提交世界书草稿', async () => {
+    const entry = {
+      ...buildNativeEntryDefaults_ACU(), uid: 1, world: 'test-lorebook',
+      comment: 'TavernDB-ACU-ReadableDataTable', content: 'A 的表格',
+    };
+    const loaded = { chatLore: [entry] };
+    const closed = new DOMException('已停止', 'AbortError');
+    let current = true;
+    mockUpdateImportantPersonsRelatedEntries.mockImplementationOnce(async () => { current = false; });
+
+    await expect(projectTableWorldbookForRequest_ACU(loaded, async () => ({}), () => {
+      if (!current) throw closed;
+    })).rejects.toBe(closed);
+    expect(loaded.chatLore).toEqual([entry]);
+    expect(loaded.chatLore[0]).toBe(entry);
+  });
+
+  it('回滚后没有表格时只从本次请求移除 A 的数据库条目', async () => {
+    const generated = { uid: 1, world: 'test-lorebook', comment: 'TavernDB-ACU-ReadableDataTable', content: 'A 的表格' };
+    const handWritten = { uid: 2, world: 'test-lorebook', comment: '角色设定' };
+    const loaded = { chatLore: [generated, handWritten] };
+    await projectTableWorldbookForRequest_ACU(loaded, async () => ({}), vi.fn());
+    expect(loaded.chatLore).toEqual([handWritten]);
+    expect(generated.content).toBe('A 的表格');
+    expect(mockGwDeleteLorebookEntries).not.toHaveBeenCalled();
+  });
+
   it('抑制期间只执行清理', async () => {
     mockShouldSuppressWorldbookInjection.mockReturnValue(true);
     await updateReadableLorebookEntry_ACU(false, false);
@@ -1661,6 +1763,15 @@ describe('updateReadableLorebookEntry_ACU', () => {
 
     expect(mockGwDeleteLorebookEntries).toHaveBeenCalledWith('test-lorebook', [201, 202, 203]);
     expect(mockUpdateCustomTableExports).toHaveBeenCalledWith(null, false, null);
+  });
+
+  it('外部导入模式（isImport=true）世界书写入失败时显式抛出异常而非静默假成功', async () => {
+    mockCurrentJsonTableData.value = {
+      sheet_0: { name: '导入表', content: [['row_id', '列1'], ['1', '值1']] },
+    };
+    mockGwCreateLorebookEntries.mockRejectedValueOnce(new Error('disk full'));
+
+    await expect(updateReadableLorebookEntry_ACU(true, true, 'import-book')).rejects.toThrow('disk full');
   });
 });
 
@@ -1904,10 +2015,11 @@ describe('buildCombinedWorldbookContentByStrategy_ACU', () => {
 });
 
 describe('getCombinedWorldbookContent_ACU', () => {
-  it('API 不可用时返回空字符串', async () => {
+  it('API 不可用时明确拒绝读取，不伪装成空书', async () => {
     mockIsWorldbookApiAvailable.mockReturnValue(false);
-    const result = await getCombinedWorldbookContent_ACU();
-    expect(result).toBe('');
+    await expect(getCombinedWorldbookContent_ACU()).rejects.toMatchObject({
+      name: 'WorldbookReadError_ACU', category: 'api_unavailable',
+    });
   });
 
   it('character 模式获取角色世界书', async () => {
@@ -1927,9 +2039,10 @@ describe('getCombinedWorldbookContent_ACU', () => {
       source: 'character',
       enabledEntries: {},
     });
-    mockGetCharLorebooks.mockRejectedValue(new Error(sensitiveText));
+    const error = new Error(sensitiveText);
+    mockGetCharLorebooks.mockRejectedValue(error);
 
-    await expect(getCombinedWorldbookContent_ACU()).resolves.toBe('');
+    await expect(getCombinedWorldbookContent_ACU()).rejects.toBe(error);
     expect(mockLogError).toHaveBeenCalledWith('[Worldbook] 获取角色世界书失败:', {
       phase: 'resolve_character',
       error: { category: 'read_failed' },
@@ -2138,10 +2251,27 @@ describe('getCombinedWorldbookContent_ACU', () => {
     expect(result).toBe('');
   });
 
-  it('异常时返回空字符串', async () => {
-    mockGetCurrentWorldbookConfig.mockReturnValue({ source: 'character', enabledEntries: {} });
-    mockGetCharLorebooks.mockRejectedValue(new Error('网络错误'));
-    const result = await getCombinedWorldbookContent_ACU();
-    expect(result).toBe('');
+  it.each(['scope_changed', 'aborted', 'lorebook_not_found', 'unknown'])('条目读取 %s 时原样透传失败', async category => {
+    mockGetCurrentWorldbookConfig.mockReturnValue({ source: 'manual', manualSelection: ['书A'], enabledEntries: {} });
+    const error = Object.assign(new Error('敏感宿主错误正文'), {
+      name: category === 'aborted' ? 'AbortError' : 'WorldbookReadError_ACU', category,
+    });
+    mockGwGetLorebookEntries.mockRejectedValue(error);
+    await expect(getCombinedWorldbookContent_ACU()).rejects.toBe(error);
+    expect(JSON.stringify(mockLogError.mock.calls)).not.toContain('敏感宿主错误正文');
+  });
+
+  it.each(['书A', ' 书A ', 'Ａ / "引号" & # + \u200b'])('绿灯以宿主原名 %s 匹配，不合并不同书名', async bookName => {
+    mockGetCurrentWorldbookConfig.mockReturnValue({ source: 'manual', manualSelection: [bookName], enabledEntries: {} });
+    mockGwGetLorebookEntries.mockResolvedValue([{
+      uid: 1, comment: '用户条目', content: '仅精确书名可放行', enabled: false,
+      type: 'selective', key: ['不匹配'], keys: [],
+    }]);
+    const content = await getCombinedWorldbookContent_ACU('', { agentGreenlights: [{ bookName, uid: 1 }] });
+    expect(content).toBe('仅精确书名可放行');
+    const differentName = bookName.trim() === bookName ? ` ${bookName} ` : bookName.trim();
+    await expect(getCombinedWorldbookContent_ACU('', {
+      agentGreenlights: [{ bookName: differentName, uid: 1 }],
+    })).resolves.toBe('');
   });
 });

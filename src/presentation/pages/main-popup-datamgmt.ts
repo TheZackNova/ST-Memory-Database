@@ -81,13 +81,6 @@ export function generateDataMgmtTabHTML(): string {
                     <div class="acu-card">
                         <h3>Quản lý chỉ mục chế độ giao hỏa</h3>
                         <p class="notes">Lịch sử trò chuyện chỉ lưu manifest nhẹ; phân đoạn vector lưu ở /user/files, IndexedDB chỉ là bộ nhớ đệm tạm có thể bỏ.</p>
-                        <div style="background: var(--acu-bg-2); padding: 12px; border-radius: 6px; margin-bottom: 10px;">
-                            <label for="${SCRIPT_ID_PREFIX_ACU}-vector-index-mode-enabled" style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-bottom: 6px;">
-                                <input type="checkbox" id="${SCRIPT_ID_PREFIX_ACU}-vector-index-mode-enabled" style="width: 14px; height: 14px; cursor: pointer;">
-                                <span style="font-weight: 600;">Bật phương án giao hỏa tăng cường vector hỗn hợp</span>
-                            </label>
-                            <small class="notes">Đây là lối bật/tắt chế độ giao hỏa; khi bật sẽ tự duy trì tệp chỉ mục ngoài theo việc thêm/xóa/sửa dữ liệu bảng kỷ yếu. Các nút bên dưới chỉ phụ trách làm mới trạng thái, xóa bộ nhớ đệm hoặc xóa tài nguyên chỉ mục hiện tại.</small>
-                        </div>
                         <div id="${SCRIPT_ID_PREFIX_ACU}-vector-index-stats" style="background: var(--acu-bg-2); padding: 12px; border-radius: 6px; margin-bottom: 10px; font-size: 0.9em; line-height: 1.7;">
                             <div>Trạng thái: <span data-acu-vector-index-field="status">Chưa tải</span></div>
                             <div>ID chỉ mục: <span data-acu-vector-index-field="indexId">-</span></div>

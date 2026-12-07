@@ -21,11 +21,11 @@
           >
             {{ dashboard.chatFileIdentifier.value || "Chưa khởi tạo" }}
           </strong>
-          · Số tầng phản hồi AI tích lũy:
+          · Tổng số phản hồi AI:
           <strong class="acu-text__value">{{
             dashboard.aiMessageCount.value
           }}</strong>
-          · full checkpoint hiện tại:
+          · Vị trí bản lưu đầy đủ:
           <strong class="acu-text__value acu-v2-form-fill-page__checkpoint-label">
             {{ manualUpdate.checkpointFloorsLabel.value }}
           </strong>
@@ -91,7 +91,7 @@
         <div class="acu-v2-form-fill-page__number-grid">
           <AcuFormRow
             label="Xử lý thủ công N tầng gần nhất"
-            hint="Lấy N tầng gần nhất từ các phản hồi AI khả dụng để điền bảng thủ công."
+            hint="Lấy N tầng phản hồi AI gần nhất để điền bảng thủ công."
           >
             <AcuInput
               type="number"
@@ -103,8 +103,8 @@
           </AcuFormRow>
 
           <AcuFormRow
-            label="Gộp mỗi N tầng thành một lần điền bảng"
-            hint="Số tầng phản hồi AI được nén thành một yêu cầu điền bảng."
+            label="Gộp mỗi N phản hồi AI thành một lần điền bảng"
+            hint="Mỗi lần gói bao nhiêu phản hồi AI thành một lần điền bảng."
           >
             <AcuInput
               type="number"
@@ -117,7 +117,7 @@
         </div>
 
         <AcuMessage kind="info">
-          full checkpoint hiện tại: {{ manualUpdate.checkpointFloorsLabel.value }}; theo cài đặt hiện tại, phạm vi dự kiến xử lý: {{ manualUpdate.manualRefillRangeLabel.value }}.
+          Vị trí bản lưu đầy đủ: {{ manualUpdate.checkpointFloorsLabel.value }}; phạm vi dự kiến xử lý theo cài đặt hiện tại: {{ manualUpdate.manualRefillRangeLabel.value }}.
           Bảng đã chọn: {{ manualUpdate.selectedSheetSummary.value }}.
         </AcuMessage>
 
@@ -135,7 +135,7 @@
         <AcuFormRow
           class="acu-v2-form-fill-page__manual-extra"
           label="Yêu cầu bổ sung cho lần điền bảng này"
-          hint="Để trống thì không thêm yêu cầu bổ sung cho lần điền bảng thủ công này."
+          hint="Để trống thì không thêm yêu cầu nào."
         >
           <AcuTextarea
             :model-value="manualUpdate.manualExtraHint.value"
@@ -181,7 +181,7 @@
               manualUpdate.manualUpdateBusy.value
                 ? "Đang điền bảng..."
                 : manualUpdate.vectorIndexWarning.value
-                  ? "Chỉ mục giao hỏa đã bật"
+                  ? "Chạy điền bảng thủ công (giao hỏa)"
                   : formFillCopy.panels.manual.runLabel
             }}
           </AcuButton>
@@ -213,6 +213,13 @@
           </AcuMessage>
 
           <div class="acu-v2-form-fill-page__actions">
+            <AcuButton
+              :disabled="!promptPreview.tableFillAvailable.value"
+              :title="promptPreview.tableFillAvailable.value ? undefined : promptPreview.tableFillBlockerText.value"
+              @click="promptPreview.openTableFillPreview()"
+            >
+              Xem trước prompt điền bảng
+            </AcuButton>
             <AcuButton variant="primary" @click="promptDrawerOpen = true">
               Sửa prompt
             </AcuButton>
@@ -227,7 +234,7 @@
           <div class="acu-v2-form-fill-page__filter">
             <AcuFormRow
               label="Loại bỏ câu SQL vượt quyền thuần túy"
-              hint="Mặc định bật. Chỉ loại bỏ SQL độc lập có thể chứng minh chỉ ảnh hưởng bảng không phải mục tiêu; câu lệnh liên bảng đích hoặc không xác định được thuộc về đâu vẫn bị từ chối và thử lại."
+              hint="Mặc định bật. Khi AI sửa thừa nội dung của bảng không phải đích thì tự bỏ, tránh phải thử lại cả lần."
             >
               <AcuToggle
                 :model-value="settings.discardUnauthorizedTableEditsEnabled.value"
@@ -239,7 +246,7 @@
 
             <AcuFormRow
               label="Chỉ nhận diện cặp thẻ &lt;tableEdit&gt; cuối cùng"
-              hint="Mặc định bật, dùng để bỏ qua các chỉ dẫn cũ trong chuỗi suy nghĩ hoặc bản nháp phía trước."
+              hint="Mặc định bật, tự bỏ qua các lệnh cũ trong phần suy nghĩ hoặc bản nháp phía trước."
             >
               <AcuToggle
                 :model-value="settings.tableEditLastPairOnly.value"
@@ -283,6 +290,7 @@
             :char-primary="injectionWb.charPrimary.value"
             :status="injectionWb.status.value"
             :error="injectionWb.error.value"
+            @retry="injectionWb.refresh()"
             show-character-option
             character-option-label="Sổ thế giới gắn với thẻ nhân vật"
             filterable
@@ -304,6 +312,7 @@
             :names="entriesWb.names.value"
             :selector-status="entriesWb.status.value"
             :selector-error="entriesWb.error.value"
+            @retry="entriesWb.refresh()"
             :current-label="entriesSourceLabel"
             v-model:filter="entryFilter"
             :groups="entries.groups.value"
@@ -334,6 +343,21 @@
       @delete="settings.deletePromptSegment($event)"
       @update="updatePromptSegment"
     />
+
+    <PromptPreviewDrawer
+      :is-open="promptPreview.drawerOpen.value"
+      :mode="promptPreview.mode.value"
+      :loading="promptPreview.loading.value"
+      :error="promptPreview.error.value"
+      :scenario="promptPreview.scenario.value"
+      :table-fill-preview="promptPreview.tableFillPreview.value"
+      :plot-virtual-input="promptPreview.plotVirtualInput.value"
+      :plot-preview="promptPreview.plotPreview.value"
+      @close="promptPreview.closeDrawer"
+      @update:scenario="promptPreview.selectScenario"
+      @update:plot-virtual-input="promptPreview.setPlotVirtualInput"
+      @generate-plot="promptPreview.generatePlotPreview"
+    />
   </section>
 </template>
 
@@ -354,12 +378,13 @@ import AcuTextarea from "../components/_lib/AcuTextarea.vue";
 import AcuToggle from "../components/_lib/AcuToggle.vue";
 import DanglingReferenceBanner from "../components/DanglingReferenceBanner.vue";
 import FormFillPromptDrawer from "../components/FormFillPromptDrawer.vue";
+import PromptPreviewDrawer from "../components/PromptPreviewDrawer.vue";
 import FormFillUpdateSettingsPanel from "../components/FormFillUpdateSettingsPanel.vue";
 import TableSelector from "../components/TableSelector.vue";
 import TableTemplatePresetPanel from "../components/TableTemplatePresetPanel.vue";
 import WorldbookEntryPickerBody from "../components/WorldbookEntryPickerBody.vue";
 import WorldbookSelector from "../components/WorldbookSelector.vue";
-import { useChatChangedTick } from "../composables/useChatChangedListener";
+import { useChatChangedTick, useChatMutationTick } from "../composables/useChatChangedListener";
 import { useDashboardPage } from "../composables/useDashboardPage";
 import { useFormFillInjectionTarget } from "../composables/useFormFillInjectionTarget";
 import {
@@ -369,6 +394,7 @@ import {
 import { useFormFillWorldbookConfig } from "../composables/useFormFillWorldbookConfig";
 import { useFormFillWorldbookEntries } from "../composables/useFormFillWorldbookEntries";
 import { useManualUpdate } from "../composables/useManualUpdate";
+import { usePromptPreview } from "../composables/usePromptPreview";
 import { useTemplateRuntimeChangeTick } from "../composables/useTemplateRuntimeChangeListener";
 import { useUiCloseGuard } from "../composables/useUiCloseGuard";
 import { useWorldbookSelector } from "../composables/useWorldbookSelector";
@@ -381,6 +407,7 @@ type WorldbookSource = "character" | "manual";
 const dashboard = useDashboardPage();
 const manualUpdate = useManualUpdate();
 const dialogStore = useDialogStore();
+const promptPreview = usePromptPreview();
 const settings = useFormFillSettings();
 const injectionTarget = useFormFillInjectionTarget();
 const entriesSource = useFormFillWorldbookConfig();
@@ -496,9 +523,13 @@ async function refreshAll(): Promise<void> {
 }
 
 onMounted(() => {
+  promptPreview.refreshGate();
   void refreshAll();
 });
 watch(useChatChangedTick(), () => {
+  void refreshAll();
+});
+watch(useChatMutationTick(), () => {
   void refreshAll();
 });
 watch(useTemplateRuntimeChangeTick(), () => {

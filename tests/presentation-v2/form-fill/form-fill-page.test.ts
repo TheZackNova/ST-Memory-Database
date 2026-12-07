@@ -328,14 +328,14 @@ describe('FormFillPage', () => {
     expect(text).toContain('Trạng thái bảng');
     expect(text).toContain('Cuộc trò chuyện hiện tại');
     expect(text).toContain('chat-form-fill');
-    expect(text).toContain('Số tầng phản hồi AI tích lũy');
+    expect(text).toContain('· Tổng số phản hồi AI:');
     expect(text).toContain('角色状态');
     expect(text).toContain('事件记录');
     expect(text).not.toContain('就绪:角色状态');
     expect(text).not.toContain('Lần tiếp theo:');
     const statusLine = page!.querySelector('.acu-v2-form-fill-page__status-line');
     expect(statusLine).not.toBeNull();
-    expect((statusLine!.textContent || '').replace(/\s+/g, '')).toContain('Cuộctròchuyệnhiệntại:chat-form-fill·SốtầngphảnhồiAItíchlũy:3');
+    expect((statusLine!.textContent || '').replace(/\s+/g, '')).toContain('Cuộctròchuyệnhiệntại:chat-form-fill·TổngsốphảnhồiAI:3');
     expect(text).toContain('Cài đặt cập nhật tự động');
     expect(text).toContain('Khoảng cách tự động điền bảng');
     expect(text).toContain('Không điền bảng tầng mới nhất');
@@ -358,14 +358,14 @@ describe('FormFillPage', () => {
     expect(text).toContain('Điền bảng thủ công');
     expect(text).toContain('Preset API điền bảng');
     expect(text).toContain('Yêu cầu bổ sung cho lần điền bảng này');
-    expect(text).toContain('full checkpoint hiện tại');
-    expect(text).toContain('Tầng AI 1 (Mốc cơ sở ban đầu)');
-    expect(text).toContain('Tầng AI 3 (Mốc cơ sở chu kỳ lịch sử)');
+    expect(text).toContain('Vị trí bản lưu đầy đủ:');
+    expect(text).toContain('Phản hồi AI thứ 1 (Ban đầu)');
+    expect(text).toContain('Phản hồi AI thứ 3 (Định kỳ)');
     expect(text).toContain('phạm vi dự kiến xử lý');
     expect(text).toContain('Chạy điền bảng thủ công');
     expect(text).toContain('Preset mẫu bảng');
     expect(text).toContain('Mở trình chỉnh sửa bảng trực quan');
-    expect(text).not.toContain('立即构建交火纪要索引');
+    expect(text).not.toContain('Dựng chỉ mục kỷ yếu giao hỏa ngay');
     expect(page!.querySelector('.acu-prompt-segs')).toBeNull();
     const panelTitles = Array.from(page!.querySelectorAll('.acu-v2-form-fill-page__grid > .acu-panel .acu-panel__title'))
       .map(title => (title.textContent || '').trim());
@@ -447,7 +447,7 @@ describe('FormFillPage', () => {
     await Promise.resolve();
 
     const tokenRow = Array.from(updatePanel.querySelectorAll<HTMLElement>('.acu-disclosure-group .acu-form-row'))
-      .find(row => (row.textContent || '').includes('Độ dài tối thiểu của phản hồi AI'))!;
+      .find(row => (row.textContent || '').includes('Độ dài tối thiểu của phản hồi cốt truyện'))!;
     const tokenInput = tokenRow.querySelector<HTMLInputElement>('input[type="number"]')!;
     tokenInput.value = '7';
     tokenInput.dispatchEvent(new Event('change', { bubbles: true }));
@@ -554,9 +554,10 @@ describe('FormFillPage', () => {
     expect(advancedRows.map(row => (row.textContent || '').trim()).join('|')).toContain('Tần suất tự động điền bảng');
     expect(advancedRows.map(row => (row.textContent || '').trim()).join('|')).toContain('Số tầng mỗi lô');
     expect(advancedRows.map(row => (row.textContent || '').trim()).join('|')).toContain('Số phản hồi mới nhất bỏ qua');
-    expect(advancedRows.map(row => (row.textContent || '').trim()).join('|')).toContain('Độ dài tối thiểu của phản hồi AI');
+    expect(advancedRows.map(row => (row.textContent || '').trim()).join('|')).toContain('Độ dài tối thiểu của phản hồi cốt truyện');
+    expect(advancedRows.map(row => (row.textContent || '').trim()).join('|')).toContain('Độ dài tối thiểu của đầu ra điền bảng');
     expect(advancedRows.map(row => (row.textContent || '').trim()).join('|')).toContain('Số lần thử lại tối đa khi điền bảng');
-    expect(advancedRows).toHaveLength(6);
+    expect(advancedRows).toHaveLength(7);
 
     const batchRow = advancedRows.find(row => (row.textContent || '').includes('Số tầng mỗi lô'))!;
     const batchInput = batchRow.querySelector<HTMLInputElement>('input[type="number"]')!;
@@ -738,15 +739,15 @@ describe('FormFillPage · 手动填表面板', () => {
     const text = panel.textContent || '';
     expect(text).not.toContain('Preset API điền bảng');
     expect(text).toContain('Xử lý thủ công N tầng gần nhất');
-    expect(text).toContain('Gộp mỗi N tầng thành một lần điền bảng');
+    expect(text).toContain('Gộp mỗi N phản hồi AI thành một lần điền bảng');
     expect(text).toContain('Yêu cầu bổ sung cho lần điền bảng này');
-    expect(text).toContain('full checkpoint hiện tại');
-    expect(text).toContain('Tầng AI 1 (Mốc cơ sở ban đầu)');
-    expect(text).toContain('Tầng AI 3 (Mốc cơ sở chu kỳ lịch sử)');
+    expect(text).toContain('Vị trí bản lưu đầy đủ:');
+    expect(text).toContain('Phản hồi AI thứ 1 (Ban đầu)');
+    expect(text).toContain('Phản hồi AI thứ 3 (Định kỳ)');
     expect(text).toContain('Bảng đã chọn: 角色状态 (sheet_a), 事件记录 (sheet_b)');
     expect(text).toContain('Chạy điền bảng thủ công');
-    expect(text).toContain('Bắt kịp các tầng chưa điền của bảng đã chọn');
-    expect(text).toContain('không quét các khoảng trống nội bộ nằm trước mốc lịch sử');
+    expect(text).toContain('Bắt kịp một chạm phần chưa điền');
+    expect(text).toContain('Chỉ điền nội dung mới sau lần trước của mỗi bảng, phần đã điền sẽ không điền lại.');
     expect(panel.querySelector('.acu-v2-form-fill-page__manual-extra .acu-toggle')).toBeNull();
     expect(panel.querySelector('.acu-v2-form-fill-page__manual-extra textarea')).not.toBeNull();
 
@@ -759,7 +760,7 @@ describe('FormFillPage · 手动填表面板', () => {
     mount.__resetAcuV2MountForTests();
   });
 
-  it('checkpoint reason 文案兼容历史手动、保留边界、未知和缺失 reason', async () => {
+  it('存档进度按历史原因显示可读说明，未知原因归为旧记录', async () => {
     const { mount } = await mountFormFillPage(createSettings(), 'form-fill', [
       { messageIndex: 1, aiFloor: 1, reason: 'manual', createdAt: 1 },
       { messageIndex: 2, aiFloor: 2, reason: 'compaction', createdAt: 2 },
@@ -770,10 +771,10 @@ describe('FormFillPage · 手动填表面板', () => {
     const panel = Array.from(document.querySelectorAll<HTMLElement>('.acu-v2-form-fill-page__grid > .acu-panel'))
       .find(item => item.querySelector('.acu-panel__title')?.textContent?.includes('Điền bảng thủ công'))!;
     const text = panel.textContent || '';
-    expect(text).toContain('Tầng AI 1 (Mốc cơ sở thủ công lịch sử)');
-    expect(text).toContain('Tầng AI 2 (Mốc cơ sở ranh giới lưu giữ)');
-    expect(text).toContain('Tầng AI 3 (Mốc cơ sở cũ: weird)');
-    expect(text).toContain('Tầng AI 4 (Mốc cơ sở cũ)');
+    expect(text).toContain('Phản hồi AI thứ 1 (Thủ công)');
+    expect(text).toContain('Phản hồi AI thứ 2 (Tự sắp xếp)');
+    expect(text).toContain('Phản hồi AI thứ 3 (Bản ghi cũ)');
+    expect(text).toContain('Phản hồi AI thứ 4 (Bản ghi cũ)');
 
     mount.__resetAcuV2MountForTests();
   });
@@ -786,7 +787,7 @@ describe('FormFillPage · 手动填表面板', () => {
     const depthRow = Array.from(panel.querySelectorAll<HTMLElement>('.acu-form-row'))
       .find(row => (row.textContent || '').includes('Xử lý thủ công N tầng gần nhất'))!;
     const batchRow = Array.from(panel.querySelectorAll<HTMLElement>('.acu-form-row'))
-      .find(row => (row.textContent || '').includes('Gộp mỗi N tầng thành một lần điền bảng'))!;
+      .find(row => (row.textContent || '').includes('Gộp mỗi N phản hồi AI thành một lần điền bảng'))!;
     const depthInput = depthRow.querySelector<HTMLInputElement>('input[type="number"]')!;
     const batchInput = batchRow.querySelector<HTMLInputElement>('input[type="number"]')!;
 
@@ -851,22 +852,22 @@ describe('FormFillPage · 手动填表面板', () => {
     await waitForDialogLayer();
 
     const dialogText = document.querySelector('.acu-dialog-layer')?.textContent || '';
-    expect(dialogText).toContain('Sắp thực hiện điền bảng thủ công');
-    expect(dialogText).toContain('full checkpoint hiện tại: Tầng AI 1 (Mốc cơ sở ban đầu), Tầng AI 3 (Mốc cơ sở chu kỳ lịch sử)');
-    expect(dialogText).toContain('Phạm vi điền lại lần này: Tầng AI 1~3');
+    expect(dialogText).toContain('Sắp chạy điền bảng thủ công');
+    expect(dialogText).toContain('Vị trí bản lưu đầy đủ: Phản hồi AI thứ 1 (Ban đầu), Phản hồi AI thứ 3 (Định kỳ)');
+    expect(dialogText).toContain('Phạm vi điền lại lần này: phản hồi AI thứ 1~3');
     expect(dialogText).toContain('Bảng đã chọn: 角色状态 (sheet_a), 事件记录 (sheet_b)');
-    expect(dialogText).toContain('xóa trước checkpoint và nhật ký tăng thêm V2 của các bảng đã chọn trong phạm vi điền lại lần này');
-    expect(dialogText).toContain('dữ liệu bảng ở các tầng trước đó sẽ không thể khôi phục');
-    expect(dialogText).toContain('checkpoint ngoài phạm vi, dữ liệu bảng của lịch sử trò chuyện ngoài phạm vi và các bảng không được chọn sẽ không bị xóa');
-    expect(dialogText).toContain('Nếu thất bại hoặc bị dừng trước khi kết quả của đợt đầu được ghi xuống, dữ liệu bảng trước khi dọn sẽ được tự động khôi phục');
-    expect(dialogText).toContain('Một khi đã có đợt được cam kết thành công, thất bại sẽ không hoàn tác việc dọn');
+    expect(dialogText).toContain('xóa checkpoint và nhật ký tăng thêm V2 của các bảng đã chọn trong phạm vi điền lại trước');
+    expect(dialogText).toContain('dữ liệu bảng ở các tầng trước sẽ không thể khôi phục');
+    expect(dialogText).toContain('Checkpoint ngoài phạm vi, dữ liệu bảng của lịch sử trò chuyện ngoài phạm vi và các bảng không chọn sẽ không bị xóa');
+    expect(dialogText).toContain('Nếu thất bại hoặc dừng trước khi lô kết quả đầu tiên được ghi xuống, dữ liệu bảng trước khi dọn sẽ tự khôi phục');
+    expect(dialogText).toContain('Khi đã có lô cam kết thành công, thất bại sẽ không hoàn tác việc dọn');
     expect(dialogText).not.toContain('sẽ quay về trạng thái trước thao tác này');
     expect(dialogText).toContain('Đích chèn sổ thế giới: Thẻ nhân vật gắn sổ thế giới · CharBookFF');
-    expect(dialogText).not.toContain('第二次破坏性确认');
+    expect(dialogText).not.toContain('lần xác nhận phá hủy thứ hai');
     expect(dialogText).toContain('Xác nhận và tiếp tục');
     expect(dialogText).not.toContain('直接填表');
     expect(await readToastText(mount))
-      .not.toContain('手动填表开始');
+      .not.toContain('Bắt đầu điền bảng thủ công.');
     expect(orchestrate).not.toHaveBeenCalled();
 
     await clickDialogButton('Xác nhận và tiếp tục');
@@ -894,9 +895,9 @@ describe('FormFillPage · 手动填表面板', () => {
 
     const panel = Array.from(document.querySelectorAll<HTMLElement>('.acu-v2-form-fill-page__grid > .acu-panel'))
       .find(item => item.querySelector('.acu-panel__title')?.textContent?.includes('Điền bảng thủ công'))!;
-    expect(panel.textContent || '').toContain('Tầng AI 1 (Mốc cơ sở ban đầu)');
-    expect(panel.textContent || '').toContain('Tầng AI 3 (Mốc cơ sở chu kỳ lịch sử)');
-    expect(panel.textContent || '').toContain('theo cài đặt hiện tại, phạm vi dự kiến xử lý: Tầng AI 1~3');
+    expect(panel.textContent || '').toContain('Phản hồi AI thứ 1 (Ban đầu)');
+    expect(panel.textContent || '').toContain('Phản hồi AI thứ 3 (Định kỳ)');
+    expect(panel.textContent || '').toContain('phạm vi dự kiến xử lý theo cài đặt hiện tại: phản hồi AI thứ 1~3');
     expect(panel.textContent || '').not.toContain('Nguy hiểm: toàn bộ full checkpoint');
     expect(panel.querySelector('.acu-v2-form-fill-page__checkpoint-risk')).toBeNull();
 
@@ -908,9 +909,9 @@ describe('FormFillPage · 手动填表面板', () => {
     const danger = document.querySelector<HTMLElement>('.acu-dialog__danger-message');
     expect(danger).not.toBeNull();
     const dangerText = danger!.textContent || '';
-    expect(dangerText).toContain('toàn bộ full checkpoint của cuộc trò chuyện hiện tại đều nằm trong phạm vi điền lại lần này');
-    expect(dangerText).toContain('hệ thống chỉ kiểm tra ranh giới');
-    expect(dangerText).toContain('bước tiếp theo sẽ yêu cầu bạn xác nhận riêng việc có thay thế nền của các bảng đã chọn trong phạm vi lần này hay không');
+    expect(dangerText).toContain('lần điền lại này sẽ ghi đè toàn bộ tiến độ đã lưu trong cuộc trò chuyện hiện tại');
+    expect(dangerText).toContain('Hệ thống sẽ kiểm tra an toàn trước');
+    expect(dangerText).toContain('thay nền dữ liệu của các bảng này');
     expect(dangerText).not.toContain('首次确认后会立即替换 checkpoint 基底');
     expect(dangerText).not.toContain('空白结构');
     const confirmButton = Array.from(document.querySelectorAll<HTMLButtonElement>('.acu-dialog-layer button'))
@@ -1008,7 +1009,7 @@ describe('FormFillPage · 手动填表面板', () => {
       await new Promise<void>(resolve => {
         releaseOrchestrate = resolve;
       });
-      return { success: false, error: '手动更新已终止。' };
+      return { success: false, error: 'Cập nhật thủ công đã bị dừng.' };
     });
 
     const panel = Array.from(document.querySelectorAll<HTMLElement>('.acu-v2-form-fill-page__grid > .acu-panel'))
@@ -1059,26 +1060,26 @@ describe('FormFillPage · 手动填表面板', () => {
     mount.__resetAcuV2MountForTests();
   });
 
-  it('追平入口使用真实计划展示 wave、bucket、skip 与内部空洞边界，确认后才执行', async () => {
+  it('追平入口用真实计划说明要补的范围与不重填承诺，确认后才执行', async () => {
     const { mount, prepareCatchUp, orchestrateCatchUp, orchestrate } = await mountFormFillPage();
     const button = Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
-      .find(btn => btn.textContent?.includes('Bắt kịp các tầng chưa điền của bảng đã chọn'))!;
+      .find(btn => btn.textContent?.includes('Bắt kịp một chạm phần chưa điền'))!;
 
     button.click();
     await new Promise(r => setTimeout(r, 0));
 
     const dialogText = document.querySelector('.acu-dialog-layer')?.textContent || '';
     expect(prepareCatchUp).toHaveBeenCalledWith(['sheet_a', 'sheet_b']);
-    expect(dialogText).toContain('Mục tiêu khóa: tầng AI 3');
-    expect(dialogText).toContain('Dự kiến 2 wave, 2 bucket');
-    expect(dialogText).toContain('Bỏ qua tầng mới nhất: 0 tầng');
-    expect(dialogText).toContain('Wave 1: Tầng AI 2; 角色状态');
-    expect(dialogText).toContain('Wave 2: Tầng AI 3; 角色状态, 事件记录');
-    expect(dialogText).toContain('không quét hay sửa các khoảng trống nội bộ trước tiền tuyến lịch sử');
+    expect(dialogText).toContain('Mục tiêu: điền đến phản hồi AI thứ 3');
+    expect(dialogText).toContain('Sẽ chia 2 lô xử lý');
+    expect(dialogText).not.toContain('Bỏ qua');
+    expect(dialogText).toContain('Lô 1: phản hồi AI thứ 2; 角色状态');
+    expect(dialogText).toContain('Lô 2: phản hồi AI thứ 3; 角色状态, 事件记录');
+    expect(dialogText).toContain('không quay lại sửa phần đã điền');
     expect(orchestrateCatchUp).not.toHaveBeenCalled();
     expect(orchestrate).not.toHaveBeenCalled();
 
-    await clickDialogButton('Xác nhận bắt kịp');
+    await clickDialogButton('Bắt đầu bắt kịp');
     await new Promise(r => setTimeout(r, 0));
 
     expect(orchestrateCatchUp).toHaveBeenCalledTimes(1);
@@ -1100,13 +1101,13 @@ describe('FormFillPage · 手动填表面板', () => {
       plan: { targetAiFloor: 3, targetMessageIndex: 4, planSignature: 'none', waves: [] },
     });
     const button = Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
-      .find(btn => btn.textContent?.includes('Bắt kịp các tầng chưa điền của bảng đã chọn'))!;
+      .find(btn => btn.textContent?.includes('Bắt kịp một chạm phần chưa điền'))!;
 
     button.click();
     await new Promise(r => setTimeout(r, 0));
 
     expect(document.querySelector('.acu-dialog-layer')).toBeNull();
-    expect(await readToastText(mount)).toContain('Các bảng đã chọn đã được bắt kịp');
+    expect(await readToastText(mount)).toContain('Các bảng đã chọn đều đã mới nhất, không cần điền bù nữa.');
     expect(orchestrateCatchUp).not.toHaveBeenCalled();
     expect(refreshMergedData).not.toHaveBeenCalled();
 
@@ -1123,14 +1124,14 @@ describe('FormFillPage · 手动填表面板', () => {
       return { success: false, outcome: 'stopped', committedBucketCount: 1 };
     });
     const catchUpButton = Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
-      .find(btn => btn.textContent?.includes('Bắt kịp các tầng chưa điền của bảng đã chọn'))!;
+      .find(btn => btn.textContent?.includes('Bắt kịp một chạm phần chưa điền'))!;
     const manualButton = Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
       .find(btn => btn.textContent?.includes('Chạy điền bảng thủ công'))!;
 
     catchUpButton.click();
     await new Promise(r => setTimeout(r, 0));
     expect(manualButton.disabled).toBe(true);
-    await clickDialogButton('Xác nhận bắt kịp');
+    await clickDialogButton('Bắt đầu bắt kịp');
     await new Promise(r => setTimeout(r, 0));
     expect(capturedController?.signal.aborted).toBe(false);
     expect(manualButton.disabled).toBe(true);
@@ -1146,7 +1147,7 @@ describe('FormFillPage · 手动填表面板', () => {
 
     releaseCatchUp();
     await new Promise(r => setTimeout(r, 0));
-    expect(await readToastText(mount)).toContain('đã giữ lại 1 bucket đã cam kết');
+    expect(await readToastText(mount)).toContain('1 đoạn đã ghi được giữ lại');
 
     mount.__resetAcuV2MountForTests();
   });
@@ -1160,16 +1161,16 @@ describe('FormFillPage · 手动填表面板', () => {
       error: '终态进度保存失败：strict save failed',
     });
     const button = Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
-      .find(btn => btn.textContent?.includes('Bắt kịp các tầng chưa điền của bảng đã chọn'))!;
+      .find(btn => btn.textContent?.includes('Bắt kịp một chạm phần chưa điền'))!;
 
     button.click();
     await new Promise(r => setTimeout(r, 0));
-    await clickDialogButton('Xác nhận bắt kịp');
+    await clickDialogButton('Bắt đầu bắt kịp');
     await new Promise(r => setTimeout(r, 0));
 
     const toastText = await readToastText(mount);
-    expect(toastText).toContain('Dữ liệu bắt kịp thủ công đã được cam kết nhưng ghi nhận trạng thái hoàn tất thất bại');
-    expect(toastText).toContain('strict save failed');
+    expect(toastText).toContain('Nội dung đã được ghi vào bảng, nhưng bản ghi tiến độ chưa lưu được. Điều này không ảnh hưởng nội dung đã điền, lần điền bù sau sẽ ghi bổ sung tiến độ trước và không điền lại phần đã ghi lần này.');
+    expect(toastText).toContain('Nội dung đã được ghi vào bảng, nhưng bản ghi tiến độ chưa lưu được. Điều này không ảnh hưởng nội dung đã điền, lần điền bù sau sẽ ghi bổ sung tiến độ trước và không điền lại phần đã ghi lần này.');
 
     mount.__resetAcuV2MountForTests();
   });
@@ -1183,17 +1184,16 @@ describe('FormFillPage · 手动填表面板', () => {
       error: 'V2 replay 未恢复所选表：sheet_a；已从聊天持久化状态回载运行时。',
     });
     const button = Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
-      .find(btn => btn.textContent?.includes('Bắt kịp các tầng chưa điền của bảng đã chọn'))!;
+      .find(btn => btn.textContent?.includes('Bắt kịp một chạm phần chưa điền'))!;
 
     button.click();
     await new Promise(r => setTimeout(r, 0));
-    await clickDialogButton('Xác nhận bắt kịp');
+    await clickDialogButton('Bắt đầu bắt kịp');
     await new Promise(r => setTimeout(r, 0));
 
     const toastText = await readToastText(mount);
-    expect(toastText).toContain('Kiểm tra tính toàn vẹn lưu trữ của lần bắt kịp thủ công thất bại');
-    expect(toastText).toContain('đã nạp lại dữ liệu đã lưu trong cuộc trò chuyện');
-    expect(toastText).toContain('V2 replay 未恢复所选表');
+    expect(toastText).toContain('Sau khi ghi phát hiện dữ liệu không khớp');
+    expect(toastText).toContain('đã khôi phục về nội dung lưu lần trước trong cuộc trò chuyện');
 
     mount.__resetAcuV2MountForTests();
   });
@@ -1207,14 +1207,14 @@ describe('FormFillPage · 手动填表面板', () => {
       error: '手动追平目标早于未知 V2 checkpoint；请先执行 V2 恢复诊断。',
     });
     const button = Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
-      .find(btn => btn.textContent?.includes('Bắt kịp các tầng chưa điền của bảng đã chọn'))!;
+      .find(btn => btn.textContent?.includes('Bắt kịp một chạm phần chưa điền'))!;
 
     button.click();
     await new Promise(r => setTimeout(r, 0));
-    await clickDialogButton('Xác nhận bắt kịp');
+    await clickDialogButton('Bắt đầu bắt kịp');
     await new Promise(r => setTimeout(r, 0));
 
-    expect(await readToastText(mount)).toContain('请先执行 V2 恢复诊断');
+    expect(await readToastText(mount)).toContain('Để không ghi đè nội dung đã có');
 
     mount.__resetAcuV2MountForTests();
   });
@@ -1223,13 +1223,13 @@ describe('FormFillPage · 手动填表面板', () => {
     const { mount, orchestrateCatchUp, refreshMergedData } = await mountFormFillPage();
     orchestrateCatchUp.mockResolvedValueOnce({ success: true, outcome: 'sync_pending', committedBucketCount: 2 });
     const button = Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
-      .find(btn => btn.textContent?.includes('Bắt kịp các tầng chưa điền của bảng đã chọn'))!;
+      .find(btn => btn.textContent?.includes('Bắt kịp một chạm phần chưa điền'))!;
     button.click();
     await new Promise(r => setTimeout(r, 0));
-    await clickDialogButton('Xác nhận bắt kịp');
+    await clickDialogButton('Bắt đầu bắt kịp');
     await new Promise(r => setTimeout(r, 0));
 
-    expect(await readToastText(mount)).toContain('đồng bộ sổ thế giới đang chờ thử lại');
+    expect(await readToastText(mount)).toContain('Dữ liệu điền bù đã được lưu, nhưng sổ thế giới chưa đồng bộ được.');
     await clickToastAction(mount, 'Chỉ thử lại đồng bộ');
     await new Promise(r => setTimeout(r, 0));
 

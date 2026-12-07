@@ -18,7 +18,7 @@ import { getActiveChatStorageIdentity_ACU } from '../../data/storage/chat-histor
 import { buildChatSheetGuideDataFromData_ACU, buildChatSheetGuideDataFromTemplateObj_ACU, buildChatTemplateScopeStateFromCurrent_ACU, clearChatSheetGuideDataForIsolationKey_ACU, getChatSheetGuideDataForIsolationKey_ACU, getCurrentChatTemplateScopeState_ACU, getGlobalTemplateSnapshotForCurrentProfile_ACU, listChatTemplatePresetEntries_ACU, migrateLegacyTemplateScopeForCurrentChat_ACU, normalizeTemplateScopeIsolationKey_ACU, normalizeTemplateScopeMode_ACU, sanitizeChatSheetsObject_ACU, sanitizeTemplateSnapshotForChat_ACU, setCurrentChatTemplateScopeState_ACU } from '../template/chat-scope';
 import { refreshMergedDataAndNotify_ACU } from '../worldbook/pipeline';
 import { safeJsonParse_ACU, safeJsonStringify_ACU } from '../../shared/json-helpers';
-import { ensureSheetOrderNumbers_ACU, logDebug_ACU, logWarn_ACU, parseTableTemplateJson_ACU } from '../../shared/utils';
+import { ensureSheetOrderNumbers_ACU, logDebug_ACU, logError_ACU, logWarn_ACU, parseTableTemplateJson_ACU } from '../../shared/utils';
 import { buildDefaultExportConfig_ACU, ensureExportConfigDefaults_ACU } from '../worldbook/injection-engine';
 import {
     detectDisplayNameTranslationHazards_ACU,
@@ -26,7 +26,8 @@ import {
     type TemplateImportDiagnostic_ACU,
     validateImportedTemplateObject_ACU,
 } from './template-import-validator';
-import { allocateStableSheetKeys_ACU } from '../../shared/sheet-identity';
+import { prepareStableSheetIdentities_ACU } from '../../shared/sheet-identity';
+import { redirectSheetKeysInData_ACU } from '../../shared/sheet-identity-merge';
 import { reconcileChatTemplate_ACU } from './chat-template-reconciler';
 import { commitCurrentFloorTemplateChanges_ACU, commitCurrentFloorTemplateScopeOnly_ACU } from '../table/storage-frame-v2-persist';
 import { deriveSheetLifecycleFromFramesV2_ACU, hasStructuralReplayCompatibilityRepairs_ACU, loadTableStateFromFramesV2Detailed_ACU, V2ReplayAbortedError_ACU } from '../table/storage-frame-v2-replay';
@@ -71,7 +72,7 @@ function saveTemplatePresetsStore_ACU(obj: any) {
         store?.setItem?.(STORAGE_KEY_TEMPLATE_PRESETS_ACU, safeJsonStringify_ACU(obj, '{}'));
         return true;
     } catch (e) {
-        logWarn_ACU('[TemplatePresets] Failed to save:', e);
+        logError_ACU('[TemplatePresets] Failed to save:', e);
         return false;
     }
 }
@@ -404,7 +405,11 @@ function applyMergePlanToCandidate_ACU(
 
 // ═══ 模板作用域持久化（纯数据操作） ═══
 
-export function persistTemplateScopeSelectionState_ACU(presetName: string, { source = 'ui', updateGlobal = false, save = true, persistChatScope = undefined as boolean | undefined, templateSource = null as any, guideData = null as any, archivePreviousChatScope = false, scopeMode = undefined as string | undefined, registerChatPresetEntry = undefined as boolean | undefined } = {}) {
+/**
+ * 写入模板作用域选择并等待保存完成。
+ * 保存失败不回滚已生效的内存状态，失败原因通过 saveWarning 交给调用方提示用户。
+ */
+export async function persistTemplateScopeSelectionState_ACU(presetName: string, { source = 'ui', updateGlobal = false, save = true, persistChatScope = undefined as boolean | undefined, templateSource = null as any, guideData = null as any, archivePreviousChatScope = false, scopeMode = undefined as string | undefined, registerChatPresetEntry = undefined as boolean | undefined } = {}): Promise<{ presetName: string; saveWarning: string }> {
     const _persistChatScope = persistChatScope ?? !updateGlobal;
     const _scopeMode = scopeMode ?? (_persistChatScope ? 'chat_override' : 'inherit_global');
     void archivePreviousChatScope;
@@ -447,23 +452,32 @@ export function persistTemplateScopeSelectionState_ACU(presetName: string, { sou
             });
             try {
                 clearChatSheetGuideDataForIsolationKey_ACU({ isolationKey: normalizedKey });
-            } catch (e) {}
+            } catch (e) {
+                logWarn_ACU('[TemplateScope] 清理当前隔离域指导表失败:', e);
+            }
             shouldSaveChat = true;
         }
     }
 
+    const warnings: string[] = [];
     if (save) {
         if (shouldSaveSettings) {
-            saveSettings_ACU();
+            const saved = saveSettings_ACU();
+            if (saved && saved.saved === false) {
+                warnings.push(`Lựa chọn mẫu toàn cục chưa lưu: ${saved.error || saved.warning || 'cài đặt chưa ghi'}`);
+            }
         }
         if (shouldSaveChat) {
-            Promise.resolve()
-                .then(() => saveChatToHost_ACU())
-                .catch(error => logWarn_ACU('[TemplateScope] 保存聊天级模板状态失败:', error));
+            try {
+                await saveChatToHost_ACU();
+            } catch (error) {
+                logWarn_ACU('[TemplateScope] 保存聊天级模板状态失败:', error);
+                warnings.push('Lựa chọn mẫu của chat hiện tại chưa lưu, sẽ thử lại khi chat được lưu lần sau.');
+            }
         }
     }
 
-    return normalizedPresetName;
+    return { presetName: normalizedPresetName, saveWarning: warnings.join('\n') };
 }
 
 // ═══ 模板应用（纯业务逻辑，不做 UI 刷新） ═══
@@ -540,7 +554,7 @@ export async function applyTemplateSnapshotToScope_ACU(templateSource: any, { sc
     }
 
     const guideData = buildChatSheetGuideDataFromTemplateObj_ACU(snapshot.templateObj, { stripSeedRows: false });
-    persistTemplateScopeSelectionState_ACU(normalizedPresetName, {
+    const persisted = await persistTemplateScopeSelectionState_ACU(normalizedPresetName, {
         source,
         updateGlobal,
         save,
@@ -552,8 +566,19 @@ export async function applyTemplateSnapshotToScope_ACU(templateSource: any, { sc
     });
     applyTemplateScopeForCurrentChat_ACU();
 
-    try { await refreshMergedDataAndNotify_ACU(); } catch (e) {}
+    let refreshWarning = '';
+    try {
+        await refreshMergedDataAndNotify_ACU();
+    } catch (e) {
+        logError_ACU('[TemplateScope] 模板应用后刷新合并数据与世界书失败:', e);
+        refreshWarning = `Mẫu đã lưu, nhưng làm mới dữ liệu runtime thất bại: ${e instanceof Error ? e.message : String(e)}`;
+    }
     notifyTemplateRuntimeCommitted_ACU();
+    const postCommitWarning = [
+        typeof reconciledForGlobalSwitch?.postCommitWarning === 'string' ? reconciledForGlobalSwitch.postCommitWarning : '',
+        persisted.saveWarning,
+        refreshWarning,
+    ].filter(Boolean).join('\n');
     return {
         saved: true as const,
         scope: normalizedScope,
@@ -563,10 +588,8 @@ export async function applyTemplateSnapshotToScope_ACU(templateSource: any, { sc
         ...(reconciledForGlobalSwitch ? {
             reconciledCurrentChat: true,
             ...('runtimeReady' in reconciledForGlobalSwitch ? { runtimeReady: reconciledForGlobalSwitch.runtimeReady } : {}),
-            ...(typeof reconciledForGlobalSwitch.postCommitWarning === 'string' && reconciledForGlobalSwitch.postCommitWarning
-                ? { postCommitWarning: reconciledForGlobalSwitch.postCommitWarning }
-                : {}),
         } : {}),
+        ...(postCommitWarning ? { postCommitWarning } : {}),
     };
 }
 
@@ -626,32 +649,16 @@ async function waitForActiveChatStorageContext_ACU({
  * permanent identities for a newly created or fully-cleared chat.
  */
 function rekeyTemplateForPristineChat_ACU(templateData: Record<string, any>): Record<string, any> {
-    const sheetEntries = Object.entries(templateData).filter(([key]) => key.startsWith('sheet_'));
-    const malformedSheetKey = sheetEntries.find(([, sheet]) => !sheet || typeof sheet !== 'object' || Array.isArray(sheet))?.[0];
+    const prepared = prepareStableSheetIdentities_ACU(templateData);
+    const malformedSheetKey = prepared.malformedSheetKeys[0];
     if (malformedSheetKey) {
         throw new Error(`Không thể cấp lại key bảng ổn định cho cuộc trò chuyện không có dữ liệu: cấu trúc bảng mẫu không hợp lệ: ${malformedSheetKey}`);
     }
-    const allocation = allocateStableSheetKeys_ACU(sheetEntries.map(([, sheet]: [string, any]) => sheet.name));
-    if (allocation.diagnostics.length > 0 || allocation.keys.some(key => !key)) {
-        const details = allocation.diagnostics.map(item => `${item.code}: ${item.originalName || '(tên bảng rỗng)'}`).join('; ');
+    if (prepared.diagnostics.length > 0 || prepared.keyMap.size === 0 && Object.keys(templateData).some(key => key.startsWith('sheet_'))) {
+        const details = prepared.diagnostics.map(item => `${item.code}: ${item.originalName || '(tên bảng rỗng)'}`).join('; ');
         throw new Error(`Không thể cấp lại key bảng ổn định cho cuộc trò chuyện không có dữ liệu${details ? `: ${details}` : '.'}`);
     }
-
-    const keyMap = new Map<string, string>();
-    sheetEntries.forEach(([oldKey], index) => keyMap.set(oldKey, allocation.keys[index]!));
-    const result: Record<string, any> = {};
-    for (const [key, value] of Object.entries(templateData)) {
-        if (!key.startsWith('sheet_')) {
-            result[key] = JSON.parse(JSON.stringify(value));
-            continue;
-        }
-        const nextKey = keyMap.get(key);
-        if (!nextKey) continue;
-        const nextSheet = JSON.parse(JSON.stringify(value));
-        nextSheet.uid = nextKey;
-        result[nextKey] = nextSheet;
-    }
-    return result;
+    return prepared.data;
 }
 
 /**
@@ -661,6 +668,34 @@ function rekeyTemplateForPristineChat_ACU(templateData: Record<string, any>): Re
  */
 const activeChatTemplateReconciliations_ACU = new Map<string, Promise<unknown>>();
 let templateReconciliationSequence_ACU = 0;
+
+function getMatchingActiveTemplateReconciliations_ACU(options?: { isolationKey?: string; chat?: any[] }): Promise<unknown>[] {
+    if (activeChatTemplateReconciliations_ACU.size === 0) return [];
+    const chat = options?.chat ?? getChatArray_ACU();
+    const chatIdentity = getActiveChatStorageIdentity_ACU(chat);
+    const isolationKey = options?.isolationKey ?? getCurrentIsolationKey_ACU();
+    const expectedPrefix = `${chatIdentity || 'unresolved-chat'}::${isolationKey}::`;
+    const matches: Promise<unknown>[] = [];
+    for (const [scopeKey, operation] of activeChatTemplateReconciliations_ACU.entries()) {
+        if (scopeKey.startsWith(expectedPrefix) || (!chatIdentity && scopeKey.includes(`::${isolationKey}::`))) {
+            matches.push(operation);
+        }
+    }
+    return matches;
+}
+
+export function hasActiveChatTemplateReconciliation_ACU(options?: { isolationKey?: string; chat?: any[] }): boolean {
+    return getMatchingActiveTemplateReconciliations_ACU(options).length > 0;
+}
+
+/** 等待当前聊天/隔离域进行中的模板协调（含期间续发的协调）全部结束；协调失败不向等待方抛出。 */
+export async function waitForActiveChatTemplateReconciliation_ACU(options?: { isolationKey?: string; chat?: any[] }): Promise<void> {
+    let pending = getMatchingActiveTemplateReconciliations_ACU(options);
+    while (pending.length > 0) {
+        await Promise.all(pending.map(operation => operation.catch((): undefined => undefined)));
+        pending = getMatchingActiveTemplateReconciliations_ACU(options);
+    }
+}
 
 function createTemplateReconciliationRequestId_ACU(): string {
     templateReconciliationSequence_ACU += 1;
@@ -846,7 +881,7 @@ async function applyChatTemplateSnapshotWithReconciliationInternal_ACU(templateD
         return { saved: false, error: `Điều phối mẫu thất bại: ${error instanceof Error ? error.message : String(error)}` };
     }
     if (plan.blockers.length > 0) {
-        return { saved: false, blockers: plan.blockers, error: plan.blockers.join('；') };
+        return { saved: false, blockers: plan.blockers, error: plan.blockers.join('; ') };
     }
     // ═══ 阶段 D：merge 模式显式合并（计划 D2）═══
     // 使用 replay 基线生成候选后，按 DDL UNIQUE 业务键把模板行合并进 candidateData：
@@ -863,7 +898,7 @@ async function applyChatTemplateSnapshotWithReconciliationInternal_ACU(templateD
             return {
                 saved: false,
                 blockers: preflight.blockers.map(item => item.message),
-                error: preflight.blockers.map(item => item.message).join('；'),
+                error: preflight.blockers.map(item => item.message).join('; '),
                 importAudit: preflight.audits,
             };
         }
@@ -973,7 +1008,9 @@ async function applyChatTemplateSnapshotWithReconciliationInternal_ACU(templateD
     }
     if (!committed.saved) return { ...committed, blockers: plan.blockers, audit: plan.audit };
 
-    _set_currentJsonTableData_ACU(JSON.parse(JSON.stringify(plan.candidateData)));
+    _set_currentJsonTableData_ACU(JSON.parse(JSON.stringify(
+        redirectSheetKeysInData_ACU(plan.candidateData, 'sheetKeyRedirects' in committed ? committed.sheetKeyRedirects || [] : []),
+    )));
     applyTemplateScopeForCurrentChat_ACU();
     notifyTemplateRuntimeCommitted_ACU();
     // checkpoint 已落盘，但 SQLite runtime 仍是切换前的旧快照。
@@ -981,22 +1018,26 @@ async function applyChatTemplateSnapshotWithReconciliationInternal_ACU(templateD
     const postCommitWarnings: string[] = [];
     if (isSqliteMode()) {
         try {
-            await reloadStorageProvider();
+            // v2_commit 已在 commitCurrentFloorTemplateChanges_ACU 按受影响 sheetKeys 精确推进了
+            // runtime revision；此处重载只为让 SQLite provider 看到新引入/变更表，不再误伤全表 allRevision。
+            await reloadStorageProvider(
+                committed.mode === 'v2_commit' ? { skipRuntimeRevisionInvalidation: true } : undefined,
+            );
             if (didSqliteFallbackAfterReload_ACU('sqlite')) {
                 throw new Error('Sau khi tải lại runtime SQLite đã quay về chế độ gốc.');
             }
         } catch (error) {
             postCommitWarnings.push(`Mẫu đã lưu, nhưng dựng lại runtime SQLite thất bại: ${error instanceof Error ? error.message : String(error)}`);
-            logWarn_ACU('[TemplateScope] 聊天模板提交成功，但 SQLite 运行时重建失败:', error);
+            logError_ACU('[TemplateScope] 聊天模板提交成功，但 SQLite 运行时重建失败:', error);
         }
     }
     try {
         await refreshMergedDataAndNotify_ACU();
     } catch (error) {
         postCommitWarnings.push(`Mẫu đã lưu, nhưng làm mới dữ liệu runtime thất bại: ${error instanceof Error ? error.message : String(error)}`);
-        logWarn_ACU('[TemplateScope] 聊天模板提交成功，但运行时刷新失败:', error);
+        logError_ACU('[TemplateScope] 聊天模板提交成功，但运行时刷新失败:', error);
     }
-    const postCommitWarning = postCommitWarnings.join('；');
+    const postCommitWarning = postCommitWarnings.join('; ');
     return {
         ...committed,
         audit: plan.audit,

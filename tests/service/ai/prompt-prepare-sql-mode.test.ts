@@ -80,6 +80,7 @@ vi.mock('../../../src/data/gateways/worldbook-gateway', async (importOriginal) =
   const actual = await importOriginal<typeof import('../../../src/data/gateways/worldbook-gateway')>();
   return {
     ...actual,
+    createLorebookReadGuard_ACU: vi.fn(async () => async (_names?: string[]) => {}),
     listLorebooks_ACU: (...args: any[]) => mockLorebookList(...args),
     getLorebookEntries_ACU: (...args: any[]) => mockLorebookEntries(...args),
   };
@@ -234,7 +235,7 @@ describe('prepareAIInput_ACU — SQL 模式', () => {
     expect(result).not.toBeNull();
     expect(result!.tableDataText).toContain('CREATE TABLE inventory');
     expect(result!.tableDataText).not.toContain('CREATE TABLE beibaowupinbiao');
-    expect(result!.tableDataText).toContain('Khi ghi SQL phải dùng đúng tên bảng inventory trong CREATE TABLE phía trên bảng này; không được dùng tên khác.');
+    expect(result!.tableDataText).toContain('-- [Quy ước ghi SQL]');
     // 应输出 Note 注释
     expect(result!.tableDataText).toContain('-- Note: 记录角色背包中的物品');
     // 应输出当前数据（注释格式）
@@ -435,7 +436,7 @@ describe('prepareAIInput_ACU — SQL 模式', () => {
     expect(result!.tableDataText).toContain('CREATE TABLE yibiao');
     // 唯一英文名 C 不受冲突组影响，继续使用英文名。
     expect(result!.tableDataText).toContain('CREATE TABLE characters');
-    expect(result!.tableDataText).toContain('Khi ghi SQL phải dùng đúng tên bảng characters trong CREATE TABLE phía trên bảng này; không được dùng tên khác.');
+    expect(result!.tableDataText).toContain('-- [Quy ước ghi SQL]');
   });
 
   it('英文名缺失的表降级为当前拼音物理名', async () => {
@@ -471,7 +472,7 @@ describe('prepareAIInput_ACU — SQL 模式', () => {
     const result = await prepareAIInput_ACU([], 'standard');
     expect(result).not.toBeNull();
     expect(result!.tableDataText).toContain('CREATE TABLE inventory');
-    expect(result!.tableDataText).toContain('Khi ghi SQL phải dùng đúng tên bảng inventory trong CREATE TABLE phía trên bảng này; không được dùng tên khác.');
+    expect(result!.tableDataText).toContain('-- [Quy ước ghi SQL]');
   });
 
   it('当前物理名本身冲突（拼音物理名碰撞）时前置失败，不得回退英文名掩盖真实 SQLite 冲突', async () => {
@@ -531,7 +532,7 @@ describe('prepareAIInput_ACU — SQL 模式', () => {
     const after = await prepareAIInput_ACU([], 'standard');
     expect(after).not.toBeNull();
     expect(after!.tableDataText).toContain('CREATE TABLE inventory');
-    expect(after!.tableDataText).toContain('Khi ghi SQL phải dùng đúng tên bảng inventory trong CREATE TABLE phía trên bảng này; không được dùng tên khác.');
+    expect(after!.tableDataText).toContain('-- [Quy ước ghi SQL]');
   });
 
   it('无 DDL 的表在 SQLite 模式下使用 effective fallback DDL，且不使用 seedRows', async () => {
@@ -826,25 +827,6 @@ describe('prepareAIInput_ACU — SQL 模式', () => {
     expect(result!.tableDataText).toContain('Trong thẻ <tableEdit>');
     expect(result!.tableDataText).toContain('cập nhật bằng biểu thức');
     expect(result!.tableDataText).toContain('thực thi theo ngữ nghĩa thay thế cả hàng gốc của SQLite');
-  });
-
-  it('strict JSON 模式沿用同一英文标识符契约', async () => {
-    mockSettings.strictJsonTableFillEnabled = true;
-    mockCurrentJsonTableData = {
-      sheet_0: {
-        name: '背包物品表',
-        sourceData: { ddl: 'CREATE TABLE inventory (row_id INTEGER PRIMARY KEY, item_name TEXT);' },
-        content: [['row_id', 'item_name'], ['1', '铁剑']],
-        updateConfig: {},
-      },
-    };
-
-    const result = await prepareAIInput_ACU([], 'standard');
-    expect(result).not.toBeNull();
-    expect(result!.tableDataText).toContain('CREATE TABLE inventory');
-    expect(result!.tableDataText).not.toContain('CREATE TABLE beibaowupinbiao');
-    expect(result!.tableDataText).toContain('Trong chuỗi sql của JSON phản hồi');
-    expect(result!.tableDataText).toContain('Tên bảng và tên cột SQL phải sao chép đúng nguyên văn các định danh được cung cấp trong CREATE TABLE tương ứng ở trên, không được dịch, viết tắt, đoán hoặc sửa.');
   });
 
   it('固定 row_id 约束不再生成专用 REPLACE 许可注释', async () => {

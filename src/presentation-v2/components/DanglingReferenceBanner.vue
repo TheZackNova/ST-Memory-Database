@@ -1,23 +1,25 @@
 <template>
   <AcuMessage v-if="audit.items.value.length || audit.error.value" kind="warning">
     <p v-if="audit.error.value" class="acu-dangling-reference-banner__error">{{ audit.error.value }}</p>
-    <p class="acu-dangling-reference-banner__intro">
-      Các tham chiếu dưới đây trỏ tới {{ kindLabel }} không còn tồn tại, cài đặt đã lưu sẽ không bị tự ghi lại. Có thể xóa một chạm rồi chọn lại.
-    </p>
-    <ul class="acu-dangling-reference-banner__list">
-      <li v-for="item in audit.items.value" :key="item.id" class="acu-dangling-reference-banner__item">
-        <span>
-          {{ item.label }}「{{ item.name }}」không còn tồn tại
-        </span>
-        <AcuButton
-          size="sm"
-          :disabled="audit.clearingId.value === item.id"
-          @click="audit.clear(item)"
-        >
-          Xóa tham chiếu
-        </AcuButton>
-      </li>
-    </ul>
+    <template v-if="audit.items.value.length">
+      <p class="acu-dangling-reference-banner__intro">
+        Các {{ kindLabel }} đã chọn dưới đây không còn tồn tại, cài đặt gốc sẽ không tự đổi, có thể xóa nhanh rồi chọn lại.
+      </p>
+      <ul class="acu-dangling-reference-banner__list">
+        <li v-for="item in audit.items.value" :key="item.id" class="acu-dangling-reference-banner__item">
+          <span>
+            {{ item.label }}「{{ item.name }}」không còn tồn tại
+          </span>
+          <AcuButton
+            size="sm"
+            :disabled="audit.clearingId.value === item.id"
+            @click="audit.clear(item)"
+          >
+            Xóa tham chiếu
+          </AcuButton>
+        </li>
+      </ul>
+    </template>
   </AcuMessage>
 </template>
 

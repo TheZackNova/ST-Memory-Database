@@ -46,21 +46,21 @@ export   async function processImportedTxtAsUpdates_ACU() {
       // 先获取导入目标世界书
       const importTargetLorebook = await getImportWorldbookTarget_ACU();
       if (!importTargetLorebook) {
-          showToastr_ACU('error', 'Không thể chèn: chưa đặt sổ thế giới đích để chèn dữ liệu nhập.');
+          showToastr_ACU('error', 'Không thể ghi: chưa đặt sổ thế giới đích để ghi nhập từ ngoài.');
           return;
       }
       const importTarget = importTargetLorebook === 'character'
         ? await getCurrentCharPrimaryLorebook_ACU()
           : importTargetLorebook;
       if (!importTarget) {
-          showToastr_ACU('error', 'Không thể chèn: không tìm thấy sổ thế giới đích thực tế của việc nhập.');
+          showToastr_ACU('error', 'Không thể ghi: không tìm thấy sổ thế giới đích thực tế để ghi.');
           return;
       }
 
       // 读取当前表选择（空且曾选择过 => 不允许执行）
       const selectedSheetKeys = getSelectedImportTableKeys_ACU();
       if (settings_ACU.hasImportTableSelection && (!selectedSheetKeys || selectedSheetKeys.length === 0)) {
-          showToastr_ACU('error', 'Chưa chọn bảng nào, không thể chèn. Hãy chọn ít nhất một bảng trong "Chọn bảng chèn" trước.');
+          showToastr_ACU('error', 'Chưa chọn bảng nào, không thể ghi. Hãy đánh dấu ít nhất một bảng trong “Chọn bảng để ghi” trước.');
           return;
       }
       const selectionSig = JSON.stringify(selectedSheetKeys || []);
@@ -86,6 +86,8 @@ export   async function processImportedTxtAsUpdates_ACU() {
           
           let success = false;
           let attempt = 0;
+          let lastError = '';
+          let lastDiagnosticCode = '';
           const MAX_RETRIES = 3;
 
           while (attempt < MAX_RETRIES && !success) {
@@ -95,11 +97,22 @@ export   async function processImportedTxtAsUpdates_ACU() {
               
               if (!success) {
                   attempt++;
-                  logError_ACU(`处理区块 ${i + 1} 失败, 尝试次数 ${attempt}:`, "Update process returned false.");
+                  lastError = String((updateResult as any)?.error || '').trim();
+                  lastDiagnosticCode = String((updateResult as any)?.diagnosticCode || '').trim();
+                  logError_ACU(
+                      `处理区块 ${i + 1} 失败, 尝试次数 ${attempt}:`,
+                      lastError || 'Quy trình cập nhật chưa hoàn tất thành công.',
+                      lastDiagnosticCode ? { diagnosticCode: lastDiagnosticCode } : undefined,
+                  );
                   if (attempt >= MAX_RETRIES) {
                       status!.currentIndex = i;
                       await importTempSet_ACU(STORAGE_KEY_IMPORTED_STATUS_ACU, JSON.stringify(status));
-                      showToastr_ACU('error', `Số lần xử lý thất bại quá nhiều, thao tác đã dừng. Hãy bấm "Tiếp tục" để thử lại sau.`);
+                      const detail = lastError ? `Nguyên nhân: ${lastError}.` : '';
+                      showToastr_ACU(
+                          'error',
+                          `Xử lý khối ${i + 1}/${allChunks.length} thất bại, đã lưu điểm dừng. ${detail}Hãy bấm “Tiếp tục ghi” để thử lại sau.`,
+                          lastDiagnosticCode ? { code: lastDiagnosticCode } : {},
+                      );
                       void updateImportStatusUI_ACU();
                       if (typeof setImportInjectButtonEnabled_ACU === 'function') setImportInjectButtonEnabled_ACU(true);
                       return;
@@ -172,7 +185,7 @@ export   async function clearImportLocalStorage_ACU(notify = true) {
 export   async function clearImportedEntries_ACU(notify = true) {
     const targetLorebook = await getInjectionTargetLorebook_ACU();
     if (!targetLorebook) {
-        showToastr_ACU('error', 'Không thể xóa mục nhập: chưa đặt đích chèn dữ liệu.', { acuToastCategory: ACU_TOAST_CATEGORY_ACU.ERROR });
+        showToastr_ACU('error', 'Không thể xóa mục nhập: chưa đặt đích ghi.', { acuToastCategory: ACU_TOAST_CATEGORY_ACU.ERROR });
         return;
     }
 
@@ -198,7 +211,7 @@ export   async function clearImportedEntries_ACU(notify = true) {
 export   async function deleteImportedEntries_ACU() {
       const targetLorebook = await getImportWorldbookTarget_ACU();
       if (!targetLorebook) {
-          showToastr_ACU('error', 'Không thể xóa mục đã chèn: chưa đặt sổ thế giới đích để chèn dữ liệu nhập.');
+          showToastr_ACU('error', 'Không thể xóa mục đã ghi: chưa đặt sổ thế giới đích để ghi nhập từ ngoài.');
           return;
       }
 

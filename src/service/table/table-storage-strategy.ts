@@ -106,6 +106,15 @@ export function isStorageRuntimeReadyForSyncRead_ACU(): boolean {
     && currentProvider.isReady();
 }
 
+/** 同步判断存储运行时是否正处于重载/初始化在途，或 SQLite 运行时尚未就绪。 */
+export function isStorageRuntimeBusyOrUnready_ACU(): boolean {
+  if (activeReload_ACU || activeInitialization) return true;
+  if (getCurrentStorageMode() === 'sqlite') {
+    return !isStorageRuntimeReadyForSyncRead_ACU();
+  }
+  return false;
+}
+
 /**
  * 获取当前存储提供者
  * 如果尚未初始化，会根据当前设置自动创建
@@ -158,7 +167,7 @@ async function awaitStorageFlight_ACU<T>(
       task();
     };
     const onAbort = () => finish(() => reject(createStorageWaitAbortError_ACU()));
-    signal?.addEventListener('abort', onAbort, { once: true });
+    signal?.addEventListener('abort', onAbort, { once: true }); // arch-ok: AbortSignal 取消存储就绪等待，非 DOM 监听；完成时释放。
     if (Number.isFinite(timeoutMs) && Number(timeoutMs) >= 0) {
       timeout = setTimeout(() => finish(() => reject(new Error('Storage runtime readiness wait timed out.'))), Number(timeoutMs));
     }
@@ -384,7 +393,10 @@ function invalidateInFlightInitialization_ACU(): void {
  * 进入当前 chat/isolation 的排他维护锁，避免 hydrate 候选与并发写事务互相覆盖。
  * 持有表写事务的调用方必须在其事务释放后再调用本函数，禁止嵌套获取同一维护锁。
  */
-export async function reloadStorageProvider(): Promise<StorageRuntimeLoadResult_ACU> {
+export async function reloadStorageProvider(options: {
+  /** 调用方已在同一变更链路通过事务按精确 writeSet 推进过 runtime revision，重载仅做视图同步时跳过全表 allRevision 失效。 */
+  skipRuntimeRevisionInvalidation?: boolean;
+} = {}): Promise<StorageRuntimeLoadResult_ACU> {
   // 多个重载请求描述同一个当前 chat/isolation 的目标状态；合并它们，不能让后到请求废弃已持锁航班。
   if (activeReload_ACU) return activeReload_ACU;
   const lifecycleEpoch = runtimeLifecycleEpoch_ACU;
@@ -406,7 +418,11 @@ export async function reloadStorageProvider(): Promise<StorageRuntimeLoadResult_
     const result = await initStorageProvider({ forceNewFlight: true });
     const afterIdentity = captureRuntimeIdentity_ACU(currentProvider);
     if (runtimeIdentityChanged_ACU(beforeIdentity, afterIdentity)) {
-      invalidateTableRuntimeRevision_ACU({ reason: 'reloadStorageProvider:data_changed' });
+      if (options.skipRuntimeRevisionInvalidation) {
+        logDebug_ACU('[StorageStrategy] 重载由精确 writeSet 提交触发，跳过全表 RuntimeRevision 失效。');
+      } else {
+        invalidateTableRuntimeRevision_ACU({ reason: 'reloadStorageProvider:data_changed' });
+      }
     } else {
       logDebug_ACU('[StorageStrategy] 重载前后运行时数据一致，不推进 RuntimeRevision。');
     }
@@ -460,7 +476,9 @@ export async function hydrateStorageProviderFromSnapshot_ACU(
 
   const nextProvider = createProvider('sqlite');
   try {
-    const result = await nextProvider.loadFromData(envelope.data);
+    const result = envelope.fromTemplateFallback === true
+      ? await nextProvider.loadFromData(envelope.data, { allowTemplateSeedOverlay: true })
+      : await nextProvider.loadFromData(envelope.data);
     const failure = evaluateProviderPublishFailure_ACU(result, nextProvider, 'provider_not_ready_after_hydrate');
     if (failure) {
       nextProvider.dispose();
@@ -554,7 +572,9 @@ async function loadProviderForCurrentChat_ACU(
   if (typeof provider.loadFromData !== 'function') {
     throw new Error('[StorageStrategy] SQLite provider chưa triển khai canonical snapshot hydrate.');
   }
-  return provider.loadFromData(replay.data || null);
+  return replay.source === 'initialized'
+    ? provider.loadFromData(replay.data || null, { allowTemplateSeedOverlay: true })
+    : provider.loadFromData(replay.data || null);
 }
 
 /**

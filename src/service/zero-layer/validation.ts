@@ -180,6 +180,10 @@ function validateTurn_ACU(raw: unknown): asserts raw is ZeroLayerTurn_ACU {
     validateZeroLayerTableCandidate_ACU(raw.tableCandidate,
       (raw.assistantFloor as ZeroLayerTurn_ACU['assistantFloor']).floorId);
   }
+  if (raw.tableBackfillStatus !== undefined) {
+    requireZeroLayerValue_ACU(['pending', 'settled', 'skipped'].includes(String(raw.tableBackfillStatus)),
+      'Trạng thái neo điền bảng bất đồng bộ của lượt không hợp lệ.');
+  }
   if (raw.materialBaseline !== undefined) {
     requireZeroLayerValue_ACU(record_ACU(raw.materialBaseline), 'Cấu trúc nền tài liệu của lượt không hợp lệ.');
     const baseline = raw.materialBaseline;

@@ -34,10 +34,14 @@ const {
   mockMergeAllIndependentTables,
   mockFormatSummaryIndexForPlot,
   mockFormatOutlineTableForPlot,
+  mockGetSummaryIndexContentForPlot,
+  mockUnwrapEventOverviewShell,
   mockGetNormalizedPlotMessageRole,
   mockTryRenderPlotTemplateWithEjs,
   mockRenderPlotTaskContentWithIsolatedVariables,
   mockExtractPlotTagsFromResponse,
+  mockInspectPlotTagExtraction,
+  mockParseTagList,
   mockGetPlotPlaceholderTagNames,
   mockBuildPlotTagMapFromText,
   mockReplacePlotTagPlaceholders,
@@ -52,6 +56,9 @@ const {
   mockRunAgentDecisionForPlot,
   mockClearFinalGenerationGreenlights,
   mockWriteFinalGenerationGreenlights,
+  mockRecoverAgentWorldbookAfterFailure,
+  mockIsAgentWorldbookRuntimeEnabled,
+  mockSetAgentWorldbookNativeFallback,
   mockResolveAgentWorldbookFilterAvailability,
   mockResolvePreTakeoverSnapshot,
   mockIsDatabaseGeneratedLorebookEntry,
@@ -121,10 +128,14 @@ const {
     mockMergeAllIndependentTables: vi.fn(),
     mockFormatSummaryIndexForPlot: vi.fn(),
     mockFormatOutlineTableForPlot: vi.fn(),
+    mockGetSummaryIndexContentForPlot: vi.fn(),
+    mockUnwrapEventOverviewShell: vi.fn((content: string) => String(content ?? '').replace(/^<已发生的事件概览(?:\s[^>]*)?>\s*([\s\S]*?)\s*<\/\s*已发生的事件概览\s*>$/i, '$1')),
     mockGetNormalizedPlotMessageRole: vi.fn(),
     mockTryRenderPlotTemplateWithEjs: vi.fn(),
     mockRenderPlotTaskContentWithIsolatedVariables: vi.fn(),
     mockExtractPlotTagsFromResponse: vi.fn(),
+    mockInspectPlotTagExtraction: vi.fn(),
+    mockParseTagList: vi.fn(),
     mockGetPlotPlaceholderTagNames: vi.fn(),
     mockBuildPlotTagMapFromText: vi.fn(),
     mockReplacePlotTagPlaceholders: vi.fn(),
@@ -139,6 +150,9 @@ const {
     mockRunAgentDecisionForPlot: vi.fn(),
     mockClearFinalGenerationGreenlights: vi.fn(),
     mockWriteFinalGenerationGreenlights: vi.fn(),
+    mockRecoverAgentWorldbookAfterFailure: vi.fn(),
+    mockIsAgentWorldbookRuntimeEnabled: vi.fn(),
+    mockSetAgentWorldbookNativeFallback: vi.fn(),
     mockResolveAgentWorldbookFilterAvailability: vi.fn(),
     mockResolvePreTakeoverSnapshot: vi.fn(),
     mockIsDatabaseGeneratedLorebookEntry: vi.fn(),
@@ -164,11 +178,15 @@ vi.mock('../../../../src/shared/defaults-json.js', () => ({
   },
 }));
 
-vi.mock('../../../../src/service/ai/api-call', () => ({
-  callApi_ACU: mockCallApi,
-  callApiWithPlotPreset_ACU: mockCallApiWithPlotPreset,
-  getApiConfigByPreset_ACU: mockGetApiConfigByPreset,
-}));
+vi.mock('../../../../src/service/ai/api-call', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../src/service/ai/api-call')>();
+  return {
+    ...actual,
+    callApi_ACU: mockCallApi,
+    callApiWithPlotPreset_ACU: mockCallApiWithPlotPreset,
+    getApiConfigByPreset_ACU: mockGetApiConfigByPreset,
+  };
+});
 
 vi.mock('../../../../src/service/runtime/state-manager', () => ({
   settings_ACU: mockSettings,
@@ -190,6 +208,10 @@ vi.mock('../../../../src/service/runtime/state-manager', () => ({
 
 vi.mock('../../../../src/data/gateways/character-gateway', () => ({
   getCurrentCharacterWorldbookBinding_ACU: mockGetCurrentCharacterWorldbookBinding,
+}));
+
+vi.mock('../../../../src/data/gateways/worldbook-gateway', () => ({
+  createLorebookReadGuard_ACU: vi.fn(async () => async () => {}),
 }));
 
 vi.mock('../../../../src/data/gateways/chat-gateway', () => ({
@@ -286,7 +308,8 @@ vi.mock('../../../../src/service/runtime/plot-runtime/plot-data-format', () => (
   formatTableDataForLLM_ACU: vi.fn(),
   formatOutlineTableForPlot_ACU: mockFormatOutlineTableForPlot,
   formatSummaryIndexForPlot_ACU: mockFormatSummaryIndexForPlot,
-  getSummaryIndexContentForPlot_ACU: vi.fn(),
+  getSummaryIndexContentForPlot_ACU: mockGetSummaryIndexContentForPlot,
+  unwrapEventOverviewShell_ACU: mockUnwrapEventOverviewShell,
 }));
 
 vi.mock('../../../../src/service/runtime/plot-runtime/plot-tag-utils', () => ({
@@ -294,6 +317,8 @@ vi.mock('../../../../src/service/runtime/plot-runtime/plot-tag-utils', () => ({
   tryRenderPlotTemplateWithEjs_ACU: mockTryRenderPlotTemplateWithEjs,
   renderPlotTaskContentWithIsolatedVariables_ACU: mockRenderPlotTaskContentWithIsolatedVariables,
   extractPlotTagsFromResponse_ACU: mockExtractPlotTagsFromResponse,
+  inspectPlotTagExtraction_ACU: mockInspectPlotTagExtraction,
+  parseTagList_ACU: mockParseTagList,
   getPlotPlaceholderTagNames_ACU: mockGetPlotPlaceholderTagNames,
   buildPlotTagMapFromText_ACU: mockBuildPlotTagMapFromText,
   replacePlotTagPlaceholders_ACU: mockReplacePlotTagPlaceholders,
@@ -338,7 +363,15 @@ vi.mock('../../../../src/service/agent/agent-skillify-service', () => ({
 vi.mock('../../../../src/service/agent/agent-worldbook-takeover', () => ({
   clearFinalGenerationGreenlights_ACU: mockClearFinalGenerationGreenlights,
   writeFinalGenerationGreenlights_ACU: mockWriteFinalGenerationGreenlights,
+  recoverAgentWorldbookAfterFailure_ACU: mockRecoverAgentWorldbookAfterFailure,
   resolvePreTakeoverWorldbookSnapshot_ACU: mockResolvePreTakeoverSnapshot,
+}));
+
+vi.mock('../../../../src/service/agent/agent-worldbook-runtime-state', () => ({
+  getAgentWorldbookRuntimeRevision_ACU: () => 1,
+  isAgentWorldbookRuntimeEnabled_ACU: mockIsAgentWorldbookRuntimeEnabled,
+  isAgentWorldbookNativeFallback_ACU: () => false,
+  setAgentWorldbookNativeFallback_ACU: mockSetAgentWorldbookNativeFallback,
 }));
 
 vi.mock('../../../../src/service/agent/agent-worldbook-skill-meta', () => ({
@@ -457,10 +490,54 @@ beforeEach(() => {
   mockMergeAllIndependentTables.mockResolvedValue(null);
   mockFormatSummaryIndexForPlot.mockReturnValue({ success: true, content: '纪要索引' });
   mockFormatOutlineTableForPlot.mockReturnValue('总体大纲');
+  mockGetSummaryIndexContentForPlot.mockResolvedValue(null);
+  mockUnwrapEventOverviewShell.mockImplementation((content: string) => {
+    let current = String(content ?? '');
+    for (let i = 0; i < 5; i++) {
+      const m = current.trim().match(/^<已发生的事件概览(?:\s[^>]*)?>([\s\S]*?)<\/\s*已发生的事件概览\s*>$/i);
+      if (!m) break;
+      current = m[1].trim();
+    }
+    return current;
+  });
   mockGetNormalizedPlotMessageRole.mockImplementation((role: any) => String(role || 'user').toLowerCase());
   mockTryRenderPlotTemplateWithEjs.mockImplementation(async (text: string) => text);
   mockRenderPlotTaskContentWithIsolatedVariables.mockImplementation((text: string) => text);
   mockExtractPlotTagsFromResponse.mockImplementation(() => ({ tagNames: [], extractedTags: {}, injectedFragments: [], injectOnlyTags: {}, injectOnlyFragments: [], injectOnlyTagNames: [] }));
+  mockParseTagList.mockImplementation((input: string | string[]) => {
+    const parts = Array.isArray(input)
+      ? input.flatMap(item => String(item || '').split(/[,，\s]+/g))
+      : String(input || '').split(/[,，\s]+/g);
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const part of parts) {
+      const clean = part.trim().replace(/^<+\/?|\/?>+$/g, '').replace(/[<>]/g, '').trim();
+      if (!clean) continue;
+      const lower = clean.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      out.push(clean);
+    }
+    return out;
+  });
+  mockInspectPlotTagExtraction.mockImplementation((rawText: string, tagsInput: string | string[]) => {
+    const tagNames = mockParseTagList(tagsInput);
+    const extractedTags: Record<string, string> = {};
+    const missingTags: string[] = [];
+    const unclosedTags: string[] = [];
+    const source = String(rawText || '');
+    for (const tag of tagNames) {
+      const closed = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/\\s*${tag}\\s*>`, 'i').exec(source);
+      if (closed) {
+        extractedTags[tag] = closed[1];
+      } else if (new RegExp(`<${tag}(?:\\s[^>]*)?>`, 'i').test(source)) {
+        unclosedTags.push(tag);
+      } else {
+        missingTags.push(tag);
+      }
+    }
+    return { tagNames, extractedTags, missingTags, unclosedTags, allComplete: missingTags.length === 0 && unclosedTags.length === 0 };
+  });
   mockGetPlotPlaceholderTagNames.mockReturnValue([]);
   mockBuildPlotTagMapFromText.mockReturnValue(new Map());
   mockReplacePlotTagPlaceholders.mockImplementation((text: string) => text);
@@ -484,6 +561,10 @@ beforeEach(() => {
     staleBookNames: [],
   });
   mockWriteFinalGenerationGreenlights.mockResolvedValue(true);
+  mockIsAgentWorldbookRuntimeEnabled.mockReturnValue(true);
+  mockRecoverAgentWorldbookAfterFailure.mockImplementation(async (_error: unknown, options: any) => {
+    options.reportWarning?.('Agent 世界书处理失败；普通剧情继续。');
+  });
   mockResolveAgentWorldbookFilterAvailability.mockResolvedValue({
     available: false,
     reason: 'not_agent_mode',
@@ -681,26 +762,19 @@ describe('getWorldbookContentForPlot_ACU', () => {
     expect(mockResolvePreTakeoverSnapshot).toHaveBeenCalledTimes(1);
   });
 
-  it('normal 模式 hydration 失败时保留 pre_takeover 请求、退化 live 且不记录宿主正文', async () => {
+  it('normal 模式 hydration 失败时回退原生收集且不记录宿主正文', async () => {
     const sensitiveText = '用户输入、提示词和世界书正文都不能泄露';
     mockResolvePreTakeoverSnapshot.mockRejectedValue(new Error(sensitiveText));
 
-    await getWorldbookContentForPlot_ACU(
+    await expect(getWorldbookContentForPlot_ACU(
       { plotWorldbookConfig: { source: 'manual', manualSelection: ['剧情书'] } },
       '当前输入',
       '',
       { agentMode: 'normal' },
-    );
-
-    const options = mockBuildCombinedWorldbookContentByStrategy.mock.calls[0][0];
-    expect(options.entryStateView).toBe('pre_takeover');
-    expect(options.entryStateSnapshot).toBeUndefined();
-    expect(options.entryStateSnapshotSignature).toBe('');
-    expect(mockLogWarn).toHaveBeenCalledWith('[剧情推进] 无法读取 Agent 世界书接管快照，普通剧情世界书将使用 live 状态。', expect.objectContaining({
-      phase: 'read_pre_takeover_snapshot',
-      error: { category: 'unknown' },
-    }));
-    expect(JSON.stringify(mockLogWarn.mock.calls)).not.toContain(sensitiveText);
+    )).resolves.toBe('世界书内容');
+    expect(mockBuildCombinedWorldbookContentByStrategy).toHaveBeenCalledTimes(1);
+    expect(mockBuildCombinedWorldbookContentByStrategy.mock.calls[0][0].entryStateView).toBe('live');
+    expect(JSON.stringify([mockLogWarn.mock.calls, mockLogError.mock.calls])).not.toContain(sensitiveText);
   });
 
 
@@ -992,122 +1066,49 @@ describe('getAgentControlledWorldbookEntriesForFinalPrompt_ACU', () => {
 });
 
 describe('runPlotTasksRuntime_ACU', () => {
-  it('清绿灯读取失败时提示并继续本轮剧情任务', async () => {
-    mockClearFinalGenerationGreenlights.mockRejectedValue(new Error('Lorebook permission denied'));
+  it.each(['Lorebook permission denied', 'host setLorebookEntries rejected'])('普通剧情不调用前置清理：%s 不影响任务', async message => {
+    mockIsAgentWorldbookRuntimeEnabled.mockReturnValue(false);
+    mockClearFinalGenerationGreenlights.mockRejectedValue(new Error(message));
     const plotSettings = {
       tasks: [{
-        id: 'preflight-clear-read-fail', name: '清绿灯读取失败', stage: 1, order: 1, maxRetries: 1,
-        promptGroup: [{ role: 'user', content: '不应到达 AI 调用' }],
-      }],
-    };
-
-    const reportWarning = vi.fn();
-    const result = await runPlotTasksRuntime_ACU(plotSettings, '当前输入', { reportWarning });
-    expect(mockClearFinalGenerationGreenlights).toHaveBeenCalledTimes(1);
-    expect(mockSetPendingFinalGenerationGreenlights).toHaveBeenCalledWith([]);
-    expect(mockCallApiWithPlotPreset).toHaveBeenCalledTimes(1);
-    expect(result.successfulResults).toHaveLength(1);
-    expect(result.apiRetriesExhausted).not.toBe(true);
-    expect(reportWarning).toHaveBeenCalledWith('Dọn dẹp đèn xanh Sổ thế giới gặp lỗi, tiếp tục tác vụ cốt truyện.');
-  });
-
-  it('清绿灯条目更新失败时提示并继续本轮剧情任务', async () => {
-    mockClearFinalGenerationGreenlights.mockRejectedValue(new Error('host setLorebookEntries rejected'));
-    const plotSettings = {
-      tasks: [{
-        id: 'preflight-clear-write-fail', name: '清绿灯写失败', stage: 1, order: 1, maxRetries: 1,
-        promptGroup: [{ role: 'user', content: '不应到达 AI 调用' }],
+        id: 'ordinary-task', name: '普通剧情', stage: 1, order: 1, maxRetries: 1,
+        promptGroup: [{ role: 'user', content: '推进剧情' }],
       }],
     };
 
     const result = await runPlotTasksRuntime_ACU(plotSettings, '当前输入');
-    expect(mockClearFinalGenerationGreenlights).toHaveBeenCalledTimes(1);
+
+    expect(result.finalMessage).toBe('最终注入消息');
+    expect(mockClearFinalGenerationGreenlights).not.toHaveBeenCalled();
+    expect(mockSetPendingFinalGenerationGreenlights).toHaveBeenCalledWith([]);
+    expect(mockWriteFinalGenerationGreenlights).not.toHaveBeenCalled();
+    expect(mockResolveAgentWorldbookFilterAvailability).not.toHaveBeenCalled();
+    expect(mockRunAgentDecisionForPlot).not.toHaveBeenCalled();
+    expect(mockRecoverAgentWorldbookAfterFailure).not.toHaveBeenCalled();
     expect(mockCallApiWithPlotPreset).toHaveBeenCalledTimes(1);
-    expect(result.successfulResults).toHaveLength(1);
-    expect(result.apiRetriesExhausted).not.toBe(true);
   });
 
-  it('Agent availability discovery 失败时继续普通剧情任务', async () => {
+  it('Agent availability discovery 失败时独立恢复，普通剧情继续', async () => {
     mockResolveAgentWorldbookFilterAvailability.mockRejectedValue(new Error('Lorebook response malformed'));
+    const reportWarning = vi.fn();
     const plotSettings = {
       tasks: [{
         id: 'preflight-availability-fail', name: 'Agent 可用性失败', stage: 1, order: 1, maxRetries: 1,
-        promptGroup: [{ role: 'user', content: '不应到达 AI 调用' }],
+        promptGroup: [{ role: 'user', content: '继续普通剧情' }],
       }],
     };
 
-    const result = await runPlotTasksRuntime_ACU(plotSettings, '当前输入');
-    expect(mockClearFinalGenerationGreenlights).toHaveBeenCalledTimes(1);
-    expect(mockCallApiWithPlotPreset).toHaveBeenCalledTimes(1);
-    expect(result.successfulResults).toHaveLength(1);
-    expect(result.apiRetriesExhausted).not.toBe(true);
-  });
-
-  it('清绿灯预检发现失效世界书引用时隔离 stale，其余有效任务继续工作', async () => {
-    mockClearFinalGenerationGreenlights.mockResolvedValue({
-      status: 'isolated_stale',
-      patched: 1,
-      staleBookNames: ['已删除的世界书'],
-    });
-    const plotSettings = {
-      tasks: [{
-        id: 'preflight-stale-task', name: 'stale 隔离后继续', stage: 1, order: 1, maxRetries: 1,
-        promptGroup: [{ role: 'user', content: '有效任务应继续执行' }],
-      }],
-    };
-
-    const result = await runPlotTasksRuntime_ACU(plotSettings, '当前输入');
-
-    expect(result.successfulResults).toHaveLength(1);
-    expect(mockCallApiWithPlotPreset).toHaveBeenCalledTimes(1);
-    expect(mockClearFinalGenerationGreenlights).toHaveBeenCalledTimes(1);
-  });
-
-  it('清绿灯预检 failed 时提示并继续 AI 调用', async () => {
-    mockClearFinalGenerationGreenlights.mockResolvedValue({
-      status: 'failed',
-      patched: 0,
-      staleBookNames: [],
-      error: { category: 'unknown', phase: 'clear_final_generation_greenlights' },
-    });
-    const plotSettings = {
-      tasks: [{
-        id: 'preflight-failed-stage', name: '预检失败', stage: 1, order: 1, maxRetries: 1,
-        promptGroup: [{ role: 'user', content: '不应到达 AI 调用' }],
-      }],
-    };
-
-    const reportWarning = vi.fn();
     const result = await runPlotTasksRuntime_ACU(plotSettings, '当前输入', { reportWarning });
-    expect(result.successfulResults).toHaveLength(1);
-    expect(result.apiRetriesExhausted).not.toBe(true);
+    expect(result.finalMessage).toBe('最终注入消息');
+    expect(mockClearFinalGenerationGreenlights).not.toHaveBeenCalled();
+    expect(mockRunAgentDecisionForPlot).not.toHaveBeenCalled();
+    expect(mockRecoverAgentWorldbookAfterFailure).toHaveBeenCalledTimes(1);
+    expect(reportWarning).toHaveBeenCalledTimes(1);
     expect(mockCallApiWithPlotPreset).toHaveBeenCalledTimes(1);
-    expect(reportWarning).toHaveBeenCalledWith('Dọn dẹp đèn xanh Sổ thế giới chưa hoàn tất, tiếp tục tác vụ cốt truyện.');
+    expect(mockSavePlotToLatestMessage).toHaveBeenCalled();
+    expect(mockBuildCombinedWorldbookContentByStrategy.mock.calls[0][0].entryStateView).toBe('live');
+    expect(mockResolvePreTakeoverSnapshot).not.toHaveBeenCalled();
   });
-
-  it('清绿灯预检 failed 时继续且不泄露宿主正文或堆栈到提示', async () => {
-    mockClearFinalGenerationGreenlights.mockResolvedValue({
-      status: 'failed',
-      patched: 0,
-      staleBookNames: [],
-      error: { category: 'unknown', phase: 'clear_final_generation_greenlights' },
-    });
-    mockLogError.mockClear();
-    const plotSettings = {
-      tasks: [{
-        id: 'preflight-safe-summary', name: '安全摘要', stage: 1, order: 1, maxRetries: 1,
-        promptGroup: [{ role: 'user', content: '不应到达 AI 调用' }],
-      }],
-    };
-
-    const reportWarning = vi.fn();
-    const result = await runPlotTasksRuntime_ACU(plotSettings, '当前输入', { reportWarning });
-    expect(result.successfulResults).toHaveLength(1);
-    expect(result.apiRetriesExhausted).not.toBe(true);
-    const logCallsJson = JSON.stringify([mockLogError.mock.calls, mockLogWarn.mock.calls, reportWarning.mock.calls]);
-    expect(logCallsJson).not.toContain('宿主正文泄露样例');
-  });
-
 
   it.each([
     ['中文符号点数字', '部落生活 - 2026.08@记录'],
@@ -1285,7 +1286,7 @@ describe('runPlotTasksRuntime_ACU', () => {
   });
 
 
-  it('严格世界书读取失败时提示并继续 API 调用', async () => {
+  it('严格世界书读取失败时保留分类并阻断 API 调用', async () => {
     mockGetLorebookEntriesStrict.mockResolvedValue({
       status: 'read_failed',
       source: 'manual_validation',
@@ -1298,37 +1299,26 @@ describe('runPlotTasksRuntime_ACU', () => {
       staleBookNames: [],
     });
 
-    const result = await runPlotTasksRuntime_ACU({
+    await expect(runPlotTasksRuntime_ACU({
       plotWorldbookConfig: { source: 'manual', manualSelection: ['剧情书'] },
       tasks: [{
         id: 'strict-read-failure', name: '严格读取失败', stage: 1, order: 1, maxRetries: 1,
         promptGroup: [{ role: 'user', content: '必须读取世界书' }],
       }],
-    }, '当前输入');
+    }, '当前输入')).rejects.toMatchObject({
+      name: 'StrictLorebookReadError_ACU', status: 'read_failed',
+      failedBooks: [{ bookName: '剧情书', errorCategory: 'unknown' }],
+    });
 
-    expect(mockCallApiWithPlotPreset).toHaveBeenCalledTimes(1);
+    expect(mockCallApiWithPlotPreset).not.toHaveBeenCalled();
     expect(mockGetLorebookEntriesStrict).toHaveBeenCalledWith(['剧情书'], expect.objectContaining({
       source: 'manual_validation',
       validationPolicy: 'validate_list',
     }));
-    expect(result.successfulResults).toHaveLength(1);
-    expect(result.failedResults).toHaveLength(0);
-    expect(result.apiRetriesExhausted).not.toBe(true);
-    expect(mockLogWarn).toHaveBeenCalledWith(
-      '[剧情推进] [任务:严格读取失败] 世界书处理失败，继续 AI 调用。',
-      expect.objectContaining({
-        phase: 'strict_worldbook_read',
-        runId: expect.any(String),
-        error: expect.objectContaining({
-          category: 'strict_lorebook_read', status: 'read_failed',
-          source: 'manual_validation', validationPolicy: 'validate_list',
-          failedBookNames: ['剧情书'], errorCategories: ['unknown'],
-        }),
-      }),
-    );
+    expect(mockSavePlotToLatestMessage).not.toHaveBeenCalled();
   });
 
-  it('手动选择包含失效世界书时提示并继续任务', async () => {
+  it('手动选择包含失效世界书时拒绝选择并阻断任务', async () => {
     mockGetLorebookEntriesStrict.mockResolvedValue({
       status: 'invalid_selection',
       source: 'manual_validation',
@@ -1341,33 +1331,23 @@ describe('runPlotTasksRuntime_ACU', () => {
       staleBookNames: [],
     });
 
-    const result = await runPlotTasksRuntime_ACU({
+    await expect(runPlotTasksRuntime_ACU({
       plotWorldbookConfig: { source: 'manual', manualSelection: ['残留配置书'] },
       tasks: [{
         id: 'invalid-manual-selection', name: '失效手动选择', stage: 1, order: 1, maxRetries: 1,
         promptGroup: [{ role: 'user', content: '必须读取世界书' }],
       }],
-    }, '当前输入');
+    }, '当前输入')).rejects.toMatchObject({
+      name: 'StrictLorebookReadError_ACU', status: 'invalid_selection',
+      invalidBookNames: ['残留配置书'],
+    });
 
     expect(mockGetLorebookEntriesStrict).toHaveBeenCalledWith(['残留配置书'], expect.objectContaining({
       source: 'manual_validation',
       validationPolicy: 'validate_list',
     }));
-    expect(mockCallApiWithPlotPreset).toHaveBeenCalledTimes(1);
-    expect(result.successfulResults).toHaveLength(1);
-    expect(result.failedResults).toHaveLength(0);
-    expect(result.apiRetriesExhausted).not.toBe(true);
-    expect(mockLogWarn).toHaveBeenCalledWith(
-      '[剧情推进] [任务:失效手动选择] 世界书处理失败，继续 AI 调用。',
-      expect.objectContaining({
-        phase: 'strict_worldbook_read',
-        error: expect.objectContaining({
-          category: 'strict_lorebook_read', status: 'invalid_selection',
-          source: 'manual_validation', validationPolicy: 'validate_list',
-          failedBookNames: [], errorCategories: [],
-        }),
-      }),
-    );
+    expect(mockCallApiWithPlotPreset).not.toHaveBeenCalled();
+    expect(mockSavePlotToLatestMessage).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -1375,38 +1355,28 @@ describe('runPlotTasksRuntime_ACU', () => {
     ['能力缺失', Object.assign(new Error('CharacterWorldbookApiUnavailableError_ACU'), { name: 'CharacterWorldbookApiUnavailableError_ACU' })],
     ['宿主契约错误', Object.assign(new Error('CharacterWorldbookBindingContractError_ACU'), { name: 'CharacterWorldbookBindingContractError_ACU' })],
     ['未知错误', new Error('host response malformed')],
-  ])('角色绑定%s时提示并继续 AI 调用', async (_label, error) => {
+  ])('角色绑定%s时阻断 AI 调用', async (_label, error) => {
     mockGetCurrentCharacterWorldbookBinding.mockRejectedValue(error);
 
-    const result = await runPlotTasksRuntime_ACU({
+    await expect(runPlotTasksRuntime_ACU({
       plotWorldbookConfig: { source: 'character' },
       tasks: [{
         id: 'character-binding-failure', name: '角色绑定失败', stage: 1, order: 1, maxRetries: 1,
         promptGroup: [{ role: 'user', content: '必须读取角色世界书' }],
       }],
-    }, '当前输入');
+    }, '当前输入')).rejects.toMatchObject({
+      name: 'StrictLorebookReadError_ACU', status: 'read_failed',
+      source: 'plot_runtime', validationPolicy: 'trusted_direct',
+    });
 
-    expect(mockCallApiWithPlotPreset).toHaveBeenCalledTimes(1);
-    expect(result.successfulResults).toHaveLength(1);
-    expect(result.failedResults).toHaveLength(0);
-    expect(result.apiRetriesExhausted).not.toBe(true);
-    expect(mockLogWarn).toHaveBeenCalledWith(
-      '[剧情推进] [任务:角色绑定失败] 世界书处理失败，继续 AI 调用。',
-      expect.objectContaining({
-        phase: 'strict_worldbook_read',
-        error: expect.objectContaining({
-          category: 'strict_lorebook_read', status: 'read_failed',
-          source: 'plot_runtime', validationPolicy: 'trusted_direct',
-          failedBookNames: [], errorCategories: [],
-        }),
-      }),
-    );
+    expect(mockCallApiWithPlotPreset).not.toHaveBeenCalled();
+    expect(mockSavePlotToLatestMessage).not.toHaveBeenCalled();
   });
 
   it.each([
     ['AbortError', Object.assign(new Error('request aborted'), { name: 'AbortError' })],
     ['TaskAbortedByUser', new Error('TaskAbortedByUser')],
-  ])('角色 binding %s 时仅显式用户取消终止，普通 AbortError 继续', async (_label, error) => {
+  ])('角色 binding %s 时拒绝迟到结果并停止后续调用', async (_label, error) => {
     mockGetCurrentCharacterWorldbookBinding.mockRejectedValue(error);
 
     const request = runPlotTasksRuntime_ACU({
@@ -1416,24 +1386,13 @@ describe('runPlotTasksRuntime_ACU', () => {
         promptGroup: [{ role: 'user', content: '必须读取角色世界书' }],
       }],
     }, '当前输入');
-    if (error.message === 'TaskAbortedByUser') {
-      await expect(request).rejects.toMatchObject({ name: error.name, message: error.message });
-      expect(mockCallApiWithPlotPreset).not.toHaveBeenCalled();
-    } else {
-      const result = await request;
-      expect(result.successfulResults).toHaveLength(1);
-      expect(result.apiRetriesExhausted).not.toBe(true);
-      expect(mockCallApiWithPlotPreset).toHaveBeenCalledTimes(1);
-    }
-
+    await expect(request).rejects.toMatchObject({ name: error.name, message: error.message });
+    expect(mockCallApiWithPlotPreset).not.toHaveBeenCalled();
+    expect(mockSavePlotToLatestMessage).not.toHaveBeenCalled();
     expect(mockGetCurrentCharacterWorldbookBinding).toHaveBeenCalledTimes(1);
-    expect(mockLogWarn).not.toHaveBeenCalledWith(
-      '[剧情推进] [任务:角色绑定取消] 严格世界书读取失败，已阻断 AI 调用。',
-      expect.anything(),
-    );
   });
 
-  it('角色绑定读取后 scope 变化时保留诊断并继续任务', async () => {
+  it('角色绑定读取后 scope 变化时保留终态并停止任务', async () => {
     const stableScope = { chatId: 'chat-1', characterId: '1', isolationKey: '', reliable: true };
     const changedScope = { chatId: 'chat-2', characterId: '1', isolationKey: '', reliable: true };
     mockCapturePlotRuntimeScope
@@ -1445,29 +1404,19 @@ describe('runPlotTasksRuntime_ACU', () => {
       primary: '剧情书', additional: [], orderedNames: ['剧情书'], apiSource: 'getCharWorldbookNames',
     });
 
-    const result = await runPlotTasksRuntime_ACU({
+    await expect(runPlotTasksRuntime_ACU({
       plotWorldbookConfig: { source: 'character' },
       tasks: [{
         id: 'character-binding-scope-changed', name: '角色绑定作用域变化', stage: 1, order: 1, maxRetries: 1,
         promptGroup: [{ role: 'user', content: '必须读取角色世界书' }],
       }],
-    }, '当前输入');
+    }, '当前输入')).rejects.toMatchObject({
+      name: 'StrictLorebookReadError_ACU', status: 'scope_changed',
+      source: 'plot_runtime', validationPolicy: 'trusted_direct',
+    });
 
-    expect(mockCallApiWithPlotPreset).toHaveBeenCalledTimes(1);
-    expect(result.successfulResults).toHaveLength(1);
-    expect(result.failedResults).toHaveLength(0);
-    expect(result.apiRetriesExhausted).not.toBe(true);
-    expect(mockLogWarn).toHaveBeenCalledWith(
-      '[剧情推进] [任务:角色绑定作用域变化] 世界书处理失败，继续 AI 调用。',
-      expect.objectContaining({
-        phase: 'strict_worldbook_read',
-        error: expect.objectContaining({
-          category: 'strict_lorebook_read', status: 'scope_changed',
-          source: 'plot_runtime', validationPolicy: 'trusted_direct',
-          failedBookNames: [], errorCategories: [],
-        }),
-      }),
-    );
+    expect(mockCallApiWithPlotPreset).not.toHaveBeenCalled();
+    expect(mockSavePlotToLatestMessage).not.toHaveBeenCalled();
   });
 
   it('角色绑定与同 stage 的 $1/$9 共享同一个请求读取上下文', async () => {
@@ -1489,7 +1438,7 @@ describe('runPlotTasksRuntime_ACU', () => {
     expect(readContext.bookEntriesPromises.size).toBe(0);
   });
 
-  it('表名索引严格读取失败时保留 token 并继续调用 AI', async () => {
+  it('表名索引严格读取失败时不调用 AI、不保存并阻断后续阶段', async () => {
     mockCurrentJsonTableDataRef.value = {
       relation_sheet: { name: '关系档案', exportConfig: { entryName: '关系档案' } },
     };
@@ -1518,20 +1467,15 @@ describe('runPlotTasksRuntime_ACU', () => {
       validationPolicy: 'validate_list',
       notFoundPolicy: 'isolate_stale',
     }));
-    expect(mockCallApiWithPlotPreset).toHaveBeenCalledTimes(1);
-    expect(mockCallApiWithPlotPreset.mock.calls[0][0][0].content).toBe('表={{关系档案}}');
-    expect(result.successfulResults).toHaveLength(1);
-    expect(result.failedResults).toHaveLength(0);
+    expect(mockCallApiWithPlotPreset).not.toHaveBeenCalled();
+    expect(mockSavePlotToLatestMessage).not.toHaveBeenCalled();
+    expect(result.successfulResults).toHaveLength(0);
+    expect(result.failedResults).toHaveLength(1);
+    expect(result.abortedByStageFailure).toBe(true);
     expect(result.apiRetriesExhausted).not.toBe(true);
-    expect(mockLogWarn).toHaveBeenCalledWith(
-      '[剧情推进] 提示词段处理异常，继续任务。',
-      expect.objectContaining({
-        error: expect.objectContaining({ category: 'unknown' }),
-      }),
-    );
   });
 
-  it.each(['success', 'not_written', 'exception'])('Agent 正文绿灯写入结果=%s 时继续执行剧情任务', async outcome => {
+  it.each(['success', 'not_written', 'exception'])('Agent 本轮开关应用结果=%s，失败独立恢复且剧情继续', async outcome => {
     const finalGreenlights = [{ bookName: '剧情书', uid: 12, reason: '正文需要' }];
     mockResolveAgentWorldbookFilterAvailability.mockResolvedValueOnce({
       available: true,
@@ -1568,22 +1512,79 @@ describe('runPlotTasksRuntime_ACU', () => {
     } else {
       mockWriteFinalGenerationGreenlights.mockResolvedValueOnce(outcome === 'success');
     }
-    const result = await runPlotTasksRuntime_ACU({ tasks: [{ id: 'task-a', name: '任务A', stage: 1, order: 1, maxRetries: 1, promptGroup: [{ role: 'user', content: 'stage-1-task-a' }] }] }, '当前输入', { reportWarning });
-
-    expect(mockClearFinalGenerationGreenlights).toHaveBeenCalled();
-    expect(mockSetPendingFinalGenerationGreenlights).toHaveBeenCalledWith(finalGreenlights);
-    expect(mockWriteFinalGenerationGreenlights).toHaveBeenCalledWith(finalGreenlights);
+    const operation = runPlotTasksRuntime_ACU({ tasks: [{ id: 'task-a', name: '任务A', stage: 1, order: 1, maxRetries: 1, promptGroup: [{ role: 'user', content: 'stage-1-task-a' }] }] }, '当前输入', { reportWarning });
+    const result = await operation;
     expect(result.finalMessage).toBe('最终注入消息');
     expect(result.successfulResults).toHaveLength(1);
     expect(result.apiRetriesExhausted).not.toBe(true);
     expect(mockCallApiWithPlotPreset).toHaveBeenCalledTimes(1);
-    if (outcome === 'exception') {
-      expect(reportWarning).toHaveBeenCalledWith('Ghi đèn xanh Sổ thế giới cho nội dung chính gặp lỗi, giữ kết quả cốt truyện và tiếp tục.');
-   }
+    expect(mockSavePlotToLatestMessage).toHaveBeenCalled();
+    if (outcome === 'success') {
+      expect(mockSetPendingFinalGenerationGreenlights).toHaveBeenLastCalledWith(finalGreenlights);
+      expect(mockRecoverAgentWorldbookAfterFailure).not.toHaveBeenCalled();
+      expect(reportWarning).not.toHaveBeenCalled();
+    } else {
+      expect(mockSetPendingFinalGenerationGreenlights).not.toHaveBeenCalledWith(finalGreenlights);
+      expect(mockRecoverAgentWorldbookAfterFailure).toHaveBeenCalledTimes(1);
+      expect(mockRecoverAgentWorldbookAfterFailure.mock.calls[0][1]).toMatchObject({
+        assertCurrent: mockWriteFinalGenerationGreenlights.mock.calls[0][1].assertCurrent,
+        expectedRevision: 1,
+      });
+      expect(reportWarning).toHaveBeenCalledTimes(1);
+      expect(mockBuildCombinedWorldbookContentByStrategy.mock.calls[0][0].entryStateView).toBe('live');
+      expect(mockResolvePreTakeoverSnapshot).not.toHaveBeenCalled();
+    }
+    expect(mockClearFinalGenerationGreenlights).not.toHaveBeenCalled();
+    expect(mockWriteFinalGenerationGreenlights).toHaveBeenCalledWith(finalGreenlights, {
+      assertCurrent: expect.any(Function), expectedRevision: 1,
+    });
+    expect(mockRunAgentDecisionForPlot).toHaveBeenCalledWith(expect.objectContaining({ requireCompleteDecision: true }));
     const availabilityReadContext = mockResolveAgentWorldbookFilterAvailability.mock.calls[0][0];
     const decisionReadContext = mockRunAgentDecisionForPlot.mock.calls[0][0].sharedContext.worldbookReadContext;
     expect(availabilityReadContext).toBe(decisionReadContext);
     expect(availabilityReadContext.bookEntriesPromises.size).toBe(0);
+  });
+
+  it.each(['sequential', 'concurrent'])('%s 模式决策拒绝时只恢复一次，不提交失败选择且普通剧情继续', async mode => {
+    mockResolveAgentWorldbookFilterAvailability.mockResolvedValueOnce({
+      available: true, control: { mode: 'agent', agentPlotExecutionMode: mode },
+      bookNames: ['剧情书'], skillMetas: [],
+    });
+    mockRunAgentDecisionForPlot.mockRejectedValueOnce(new Error('Agent 请求失败'));
+    const reportWarning = vi.fn();
+
+    const result = await runPlotTasksRuntime_ACU({ tasks: [{
+      id: 'ordinary', name: '普通任务', promptGroup: [{ role: 'user', content: '继续剧情' }],
+    }] }, '当前输入', { reportWarning });
+
+    expect(result.finalMessage).toBe('最终注入消息');
+    expect(mockRecoverAgentWorldbookAfterFailure).toHaveBeenCalledTimes(1);
+    expect(reportWarning).toHaveBeenCalledTimes(1);
+    expect(mockWriteFinalGenerationGreenlights).not.toHaveBeenCalled();
+    expect(mockCallApiWithPlotPreset).toHaveBeenCalledTimes(1);
+    expect(mockSavePlotToLatestMessage).toHaveBeenCalled();
+    expect(mockSetPendingFinalGenerationGreenlights).toHaveBeenLastCalledWith([]);
+  });
+
+  it('成功的空选择仍统一提交完整集合，不触发失败恢复', async () => {
+    const tasks = [{ id: 'ordinary', name: '普通任务', promptGroup: [{ role: 'user', content: '继续剧情' }] }];
+    mockResolveAgentWorldbookFilterAvailability.mockResolvedValueOnce({
+      available: true, control: { mode: 'agent', agentPlotExecutionMode: 'sequential' },
+      bookNames: ['剧情书'], skillMetas: [],
+    });
+    mockRunAgentDecisionForPlot.mockResolvedValueOnce({
+      active: true, taskPlan: [], plotGreenlights: {}, finalGenerationGreenlights: [], effectiveTasks: tasks,
+    });
+
+    const result = await runPlotTasksRuntime_ACU({ tasks }, '当前输入');
+
+    expect(result.finalMessage).toBe('最终注入消息');
+    expect(mockWriteFinalGenerationGreenlights).toHaveBeenCalledTimes(1);
+    expect(mockWriteFinalGenerationGreenlights).toHaveBeenCalledWith([], {
+      assertCurrent: expect.any(Function), expectedRevision: 1,
+    });
+    expect(mockRecoverAgentWorldbookAfterFailure).not.toHaveBeenCalled();
+    expect(mockSetPendingFinalGenerationGreenlights).toHaveBeenLastCalledWith([]);
   });
 
   it('Agent active 但任务没有 description/triggerWhen 时，任务级世界书回退普通来源', async () => {
@@ -1728,7 +1729,9 @@ describe('runPlotTasksRuntime_ACU', () => {
     expect(options.isSelected({ bookName: '剧情书', uid: 7, normalizedComment: '普通条目' })).toBe(false);
     expect(options.isSelected({ bookName: '剧情书', uid: 999, normalizedComment: 'TavernDB-ACU-自动生成条目' })).toBe(true);
     expect(mockSetPendingFinalGenerationGreenlights).toHaveBeenLastCalledWith(finalGreenlights);
-    expect(mockWriteFinalGenerationGreenlights).toHaveBeenCalledWith(finalGreenlights);
+    expect(mockWriteFinalGenerationGreenlights).toHaveBeenCalledWith(finalGreenlights, {
+      assertCurrent: expect.any(Function), expectedRevision: 1,
+    });
   });
 
   it.each(['api', 'validation', 'reject'])('快任务失败（%s）时等齐慢任务与 Agent 收尾，再阻断后续阶段', async failureMode => {
@@ -2450,23 +2453,21 @@ describe('runPlotTasksRuntime_ACU', () => {
     expect(mockCallApiWithPlotPreset).toHaveBeenCalledTimes(1);
   });
   it.each([
-    { isolated: false, acceptedTag: 'plot' },
-    { isolated: true, acceptedTag: 'plot' },
-    { isolated: false, acceptedTag: 'memory' },
-    { isolated: true, acceptedTag: 'memory' },
-  ])('重试只说明最新原因，任一配置标签闭合即通过（隔离调用=$isolated，标签=$acceptedTag）', async ({ isolated, acceptedTag }) => {
+    { isolated: false },
+    { isolated: true },
+  ])('多标签强验收要求全部配置标签闭合，标签失败重试附带 user 角色定向纠偏提示（隔离调用=$isolated）', async ({ isolated }) => {
     const plotSettings = {
       tasks: [{
-        id: 'tag-retry', name: '标签重试任务', stage: 1, order: 1, maxRetries: 3, minLength: 100,
-        extractTags: 'plot,unused', extractInjectTags: 'memory',
+        id: 'tag-retry', name: '标签重试任务', stage: 1, order: 1, maxRetries: 3, minLength: 40,
+        extractTags: 'recall,supplement', extractInjectTags: 'memory',
         promptGroup: [{ role: 'user', content: 'tag-retry-prompt' }],
       }],
     };
-    const acceptedContent = acceptedTag === 'memory' ? '' : '有效剧情'.repeat(30);
-    const acceptedResponse = `${'足够长度的任务结果'.repeat(10)}<${acceptedTag}>${acceptedContent}</${acceptedTag}><unused>未闭合`;
-    const shortResponse = '第一次没有标签';
+    const partialResponse = `${'第二轮仅闭合一个标签且另一个疑似截断'.repeat(3)}<memory></memory><recall>AM0001未闭合`;
+    const acceptedResponse = `${'第三轮全部标签均完整闭合'.repeat(3)}<memory></memory><recall>AM0001</recall><supplement></supplement>`;
+    const shortResponse = '第一次太短';
     mockCallApiWithPlotPreset.mockResolvedValueOnce(shortResponse)
-      .mockResolvedValueOnce(`${'第二次长度足够但无完整配置标签'.repeat(10)}<plot>未闭合<memory>未闭合<unknown>非配置标签</unknown>`)
+      .mockResolvedValueOnce(partialResponse)
       .mockResolvedValueOnce(acceptedResponse);
     const contextCall = vi.fn((messages: any[], preset: string) => mockCallApiWithPlotPreset(messages, preset));
     const requestContext = isolated ? {
@@ -2474,33 +2475,35 @@ describe('runPlotTasksRuntime_ACU', () => {
       sqlReadContext: null, ejsContext: {}, finalPromptEntries: [], assertCurrent: vi.fn(),
       resolveTaskApiPreset: () => '', callApi: contextCall,
     } : undefined;
-    const { extractPlotTagsFromResponse_ACU } = await vi.importActual<
+    const actualTagUtils = await vi.importActual<
       typeof import('../../../../src/service/runtime/plot-runtime/plot-tag-utils')
     >('../../../../src/service/runtime/plot-runtime/plot-tag-utils');
-    mockExtractPlotTagsFromResponse.mockImplementation(extractPlotTagsFromResponse_ACU);
+    mockExtractPlotTagsFromResponse.mockImplementation(actualTagUtils.extractPlotTagsFromResponse_ACU);
+    mockInspectPlotTagExtraction.mockImplementation(actualTagUtils.inspectPlotTagExtraction_ACU);
+    mockParseTagList.mockImplementation(actualTagUtils.parseTagList_ACU);
 
-    const result = await runPlotTasksRuntime_ACU(plotSettings, '当前输入', { requestContext });
+    const reportWarning = vi.fn();
+    const result = await runPlotTasksRuntime_ACU(plotSettings, '当前输入', { requestContext, reportWarning });
 
     expect(mockCallApiWithPlotPreset).toHaveBeenCalledTimes(3);
     expect(contextCall).toHaveBeenCalledTimes(isolated ? 3 : 0);
     const firstMessages = mockCallApiWithPlotPreset.mock.calls[0][0];
-    const retryMessages = mockCallApiWithPlotPreset.mock.calls[1][0];
-    const finalMessages = mockCallApiWithPlotPreset.mock.calls[2][0];
+    const secondMessages = mockCallApiWithPlotPreset.mock.calls[1][0];
+    const thirdMessages = mockCallApiWithPlotPreset.mock.calls[2][0];
     expect(firstMessages).toEqual([{ role: 'user', content: 'tag-retry-prompt' }]);
-    expect(retryMessages.slice(0, -1)).toEqual(firstMessages);
-    expect(retryMessages.at(-1)).toMatchObject({ role: 'system' });
-    expect(retryMessages.at(-1).content).toContain('lần thử thứ 2/3');
-    expect(retryMessages.at(-1).content).toContain(`thực tế ${shortResponse.length}, yêu cầu tối thiểu 100`);
-    expect(retryMessages.at(-1).content).toContain('đừng bịa ký ức hay sự thật');
-    expect(retryMessages.at(-1).content).not.toContain('không trích xuất được');
-    expect(finalMessages.slice(0, -1)).toEqual(firstMessages);
-    expect(finalMessages).toHaveLength(2);
-    expect(finalMessages.at(-1).content).toContain('lần thử thứ 3/3');
-    expect(finalMessages.at(-1).content).toContain('không trích xuất được thẻ cấu hình nào được đóng đầy đủ (tùy chọn: plot, unused, memory)');
-    expect(finalMessages.at(-1).content).toContain('đóng đầy đủ ít nhất một cặp thẻ cấu hình');
-    expect(finalMessages.at(-1).content).toContain('không cần bổ sung tất cả thẻ cấu hình');
-    expect(finalMessages.at(-1).content).not.toContain(`实际 ${shortResponse.length}，最低要求 100`);
-    expect(finalMessages.at(-1).content).not.toContain('回复长度不足');
+    // 第一次是长度不足（非标签失败），重发原消息
+    expect(secondMessages).toBe(firstMessages);
+    // 第二次多标签不全（缺失 supplement、未闭合 recall），第三次重试必须附带 user 角色纠偏提示且严禁 role=system
+    expect(thirdMessages).toHaveLength(2);
+    expect(thirdMessages[0]).toEqual({ role: 'user', content: 'tag-retry-prompt' });
+    expect(thirdMessages[1].role).toBe('user');
+    expect(thirdMessages[1].content).toContain('<supplement>...</supplement>');
+    expect(thirdMessages[1].content).toContain('<recall>...</recall>');
+    expect(thirdMessages[1].content).toContain('thẻ rỗng');
+    expect(thirdMessages.some((m: any) => m.role === 'system')).toBe(false);
+    // 告警精确区分缺失与未闭合标签
+    expect(reportWarning).toHaveBeenCalledWith(expect.stringContaining('thiếu thẻ [supplement]'));
+    expect(reportWarning).toHaveBeenCalledWith(expect.stringContaining('thẻ chưa đóng (nghi bị cắt) [recall]'));
     expect(mockExtractPlotTagsFromResponse).toHaveBeenCalledTimes(2);
     expect(mockAbortableDelay).toHaveBeenCalledTimes(2);
     expect(result.apiRetriesExhausted).not.toBe(true);
@@ -2508,7 +2511,7 @@ describe('runPlotTasksRuntime_ACU', () => {
       expect.objectContaining({
         taskId: 'tag-retry',
         rawResponse: acceptedResponse,
-        extractedTags: { [acceptedTag]: acceptedContent },
+        extractedTags: { memory: '', recall: 'AM0001', supplement: '' },
       }),
     ]);
   });
@@ -2542,17 +2545,24 @@ describe('runPlotTasksRuntime_ACU', () => {
     expect(result.apiRetriesExhausted).not.toBe(true);
     expect(result.finalMessage).toBeNull();
     expect(result.failedResults).toEqual([expect.objectContaining({ taskId: 'tag-fail', validationRetriesExhausted: true })]);
+    expect(mockLogError).toHaveBeenCalledExactlyOnceWith('[剧情推进] 任务回复验收重试耗尽，本轮剧情推进失败。', {
+      stage: 1,
+      tasks: [{
+        taskId: 'tag-fail',
+        taskName: '标签失败任务',
+        attempts: 2,
+        reason: expect.stringContaining('Thẻ trong phản hồi tác vụ không đầy đủ: thiếu thẻ [plot]'),
+      }],
+    });
+    expect(JSON.stringify(mockLogError.mock.calls)).not.toContain('始终无标签');
     expect(result.successfulResults).toHaveLength(0);
     expect(mockCallApiWithPlotPreset).toHaveBeenCalledTimes(2);
     const retryMessages = mockCallApiWithPlotPreset.mock.calls[1][0];
     expect(mockCallApiWithPlotPreset.mock.calls[0][0]).toHaveLength(1);
     expect(retryMessages).toHaveLength(2);
-    expect(retryMessages.at(-1)).toMatchObject({ role: 'system' });
-    expect(retryMessages.at(-1).content).toContain('không trích xuất được thẻ cấu hình nào được đóng đầy đủ (tùy chọn: plot)');
-    expect(retryMessages.at(-1).content).toContain('đóng đầy đủ ít nhất một cặp thẻ cấu hình');
-    expect(retryMessages.at(-1).content).toContain('<plot></plot>');
-    expect(retryMessages.at(-1).content).toContain('giữ thẻ rỗng đã đóng tương ứng');
-    expect(retryMessages.at(-1).content).toContain('đừng chỉ viết thêm mảnh vụn');
+    expect(retryMessages[1].role).toBe('user');
+    expect(retryMessages[1].content).toContain('<plot>...</plot>');
+    expect(JSON.stringify(retryMessages)).not.toContain('始终无标签');
     expect(mockCallApiWithPlotPreset.mock.calls.some((call: any[]) => call[0][0].content === 'stage-2-continue')).toBe(false);
     expect(mockSetTempPlotToSave).not.toHaveBeenCalled();
   });
@@ -2580,6 +2590,10 @@ describe('runPlotTasksRuntime_ACU', () => {
     expect(result.apiRetriesExhausted).not.toBe(true);
     expect(result.finalMessage).toBeNull();
     expect(result.failedResults).toEqual([expect.objectContaining({ taskId: 'inject-tag-fail', validationRetriesExhausted: true })]);
+    expect(mockLogError).toHaveBeenCalledTimes(1);
+    expect(mockLogError.mock.calls[0][1]).toMatchObject({
+      stage: 1, tasks: [{ taskId: 'inject-tag-fail', attempts: 1 }],
+    });
     expect(result.successfulResults).toHaveLength(0);
     expect(mockCallApiWithPlotPreset).toHaveBeenCalledTimes(1);
   });
@@ -2588,20 +2602,12 @@ describe('runPlotTasksRuntime_ACU', () => {
     { kind: 'success', expected: '' },
     { kind: 'empty', expected: 'lượt trước không trả về văn bản không rỗng' },
     { kind: 'extraction', expected: 'việc trích xuất thẻ của phản hồi lượt trước gặp lỗi' },
-    { kind: 'api', error: { status: 401 }, expected: 'Xác thực hoặc quyền truy cập API thất bại (HTTP 401)' },
-    { kind: 'api', error: { status: 403 }, expected: 'Xác thực hoặc quyền truy cập API thất bại (HTTP 403)' },
-    { kind: 'api', error: { status: 408 }, expected: 'Yêu cầu API hết thời gian (HTTP 408)' },
     { kind: 'api', error: { status: 504 }, expected: 'Yêu cầu API hết thời gian (HTTP 504)' },
-    { kind: 'api', error: { status: 413 }, expected: 'Phần thân yêu cầu API vượt quá kích thước dịch vụ cho phép (HTTP 413)' },
     { kind: 'api', error: { status: 429 }, expected: 'giới hạn tốc độ hoặc hết hạn mức (HTTP 429)' },
     { kind: 'api', error: { status: 503 }, expected: 'Lỗi phía máy chủ API (HTTP 503)' },
-    { kind: 'api', error: { status: 400 }, expected: 'API đã từ chối yêu cầu (HTTP 400)' },
-    { kind: 'api', error: { code: 'API_PRESET_UNRESOLVED' }, expected: 'Không thể phân tích preset API' },
     { kind: 'api', error: { name: 'TimeoutError' }, expected: 'Yêu cầu API hết thời gian, chưa nhận được phản hồi hợp lệ' },
-    { kind: 'api', error: { name: 'AbortError' }, expected: 'bị ngắt từ phía thượng nguồn' },
-    { kind: 'api', error: { name: 'TypeError' }, expected: 'lỗi mạng hoặc truyền tải' },
-    { kind: 'api', error: {}, expected: 'nguyên nhân cụ thể chưa được xác nhận' },
-  ])('未配置标签时按长度验收，重试区分 $kind：$expected', async ({ kind, error, expected }) => {
+    { kind: 'api', error: { name: 'TypeError', message: 'Failed to fetch' }, expected: 'lỗi mạng hoặc truyền tải' },
+  ])('未配置标签时按长度验收，可重试场景 $kind 重试原请求且诊断不进入消息：$expected', async ({ kind, error, expected }) => {
     const plotSettings = {
       tasks: [{
         id: 'no-tag-config', name: '无标签配置任务', stage: 1, order: 1, maxRetries: 2, minLength: 2,
@@ -2612,7 +2618,8 @@ describe('runPlotTasksRuntime_ACU', () => {
     mockCallApiWithPlotPreset.mockResolvedValue('正常输出');
     if (kind === 'empty') mockCallApiWithPlotPreset.mockResolvedValueOnce('  ');
     if (kind === 'api') {
-      mockCallApiWithPlotPreset.mockRejectedValueOnce(Object.assign(new Error(sensitiveText), error));
+      const errObj = Object.assign(new Error(error?.message || sensitiveText), error);
+      mockCallApiWithPlotPreset.mockRejectedValueOnce(errObj);
     }
     mockExtractPlotTagsFromResponse.mockReturnValue({
       tagNames: [],
@@ -2637,17 +2644,141 @@ describe('runPlotTasksRuntime_ACU', () => {
     expect(firstMessages).toEqual([{ role: 'user', content: 'no-tag-config-prompt' }]);
     if (kind !== 'success') {
       const retryMessages = mockCallApiWithPlotPreset.mock.calls[1][0];
-      expect(retryMessages.slice(0, -1)).toEqual(firstMessages);
-      expect(retryMessages).toHaveLength(2);
-      expect(retryMessages.at(-1)).toMatchObject({ role: 'system' });
-      expect(retryMessages.at(-1).content).toContain('Nguyên nhân thất bại: ');
-      expect(retryMessages.at(-1).content).toContain(expected);
-      expect(retryMessages.at(-1).content).toContain(kind === 'api' ? 'Yêu cầu xử lý: ' : 'Yêu cầu sửa: ');
+      expect(retryMessages).toBe(firstMessages);
+      expect(retryMessages).toEqual(firstMessages);
       expect(JSON.stringify(retryMessages)).not.toContain(sensitiveText);
       expect(JSON.stringify(mockLogWarn.mock.calls)).not.toContain(sensitiveText);
-      if (kind === 'api') expect(retryMessages.at(-1).content).toContain('không phải nội dung phản hồi không qua nghiệm thu');
+      if (kind === 'api') expect(JSON.stringify(mockLogWarn.mock.calls)).toContain(expected);
       expect(mockAbortableDelay).toHaveBeenCalledTimes(1);
     }
   });
+
+  it.each([
+    { error: { status: 401 }, expected: 'Xác thực hoặc quyền truy cập API thất bại (HTTP 401)' },
+    { error: { status: 403 }, expected: 'Xác thực hoặc quyền truy cập API thất bại (HTTP 403)' },
+    { error: { status: 404 }, expected: 'API đã từ chối yêu cầu (HTTP 404)' },
+    { error: { status: 400 }, expected: 'API đã từ chối yêu cầu (HTTP 400)' },
+    { error: { status: 413 }, expected: 'Phần thân yêu cầu API vượt quá kích thước dịch vụ cho phép (HTTP 413)' },
+    { error: { name: 'ApiPresetUnresolvedError_ACU', code: 'API_PRESET_UNRESOLVED' }, expected: 'Không thể phân tích preset API' },
+    { error: { name: 'AbortError' }, expected: 'Yêu cầu API bị hủy (dừng tạo, đổi cuộc trò chuyện hoặc host hủy)' },
+  ])('不可重试 API 错误 ($expected) 立即终止不盲目重试，返回真实 API 失败文案而非谎报验收失败', async ({ error, expected }) => {
+    const plotSettings = {
+      tasks: [{
+        id: 'non-retryable-task', name: '不可重试任务', stage: 1, order: 1, maxRetries: 3, minLength: 2,
+        promptGroup: [{ role: 'user', content: 'non-retryable-prompt' }],
+      }],
+    };
+    const sensitiveText = '私密接口正文 https://private.example token=secret';
+    mockCallApiWithPlotPreset.mockRejectedValue(Object.assign(new Error(sensitiveText), error));
+
+    const result = await runPlotTasksRuntime_ACU(plotSettings, '当前输入');
+
+    expect(mockCallApiWithPlotPreset).toHaveBeenCalledTimes(1);
+    expect(mockAbortableDelay).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      finalMessage: null,
+      abortedByStageFailure: true,
+      apiRetriesExhausted: true,
+    });
+    expect(result.errorMessage).toContain('Đẩy cốt truyện gọi API thất bại');
+    expect(result.errorMessage).toContain('不可重试任务');
+    expect(result.errorMessage).toContain(expected);
+    expect(result.errorMessage).not.toContain('未通过验收');
+    expect(JSON.stringify(mockLogWarn.mock.calls)).not.toContain(sensitiveText);
+    expect(mockLogError).toHaveBeenCalled();
+    expect(JSON.stringify(mockLogError.mock.calls)).toContain('[剧情推进]');
+    expect(JSON.stringify(mockLogError.mock.calls)).toContain(expected);
+  });
+
+  it('旧输入包装后追加的新输入必须保留', async () => {
+    const input = '以下是用户的本轮输入：\n<本轮用户输入>旧行动</本轮用户输入>\n新增行动必须保留';
+    await runPlotTasksRuntime_ACU({
+      tasks: [{ id: 'review-input', name: '输入保真', stage: 1, order: 1, maxRetries: 1,
+        promptGroup: [{ role: 'user', content: '$8' }] }],
+    }, input);
+    expect(mockCallApiWithPlotPreset.mock.calls[0][0][0].content).toContain('新增行动必须保留');
+  });
+
+  it.each([
+    ['普通输入', '普通输入'],
+    ['<本轮用户输入>行动</本轮用户输入>', '行动'],
+    ['以下是用户的本轮输入：\n<本轮用户输入>行动</本轮用户输入>', '行动'],
+    ['<本轮用户输入><本轮用户输入>行动</本轮用户输入></本轮用户输入>', '行动'],
+    ['前缀<本轮用户输入>行动</本轮用户输入>', '前缀<本轮用户输入>行动</本轮用户输入>'],
+    ['<本轮用户输入>旧</本轮用户输入><本轮用户输入>新</本轮用户输入>', '<本轮用户输入>旧</本轮用户输入><本轮用户输入>新</本轮用户输入>'],
+    ['<本轮用户输入>未闭合', '<本轮用户输入>未闭合'],
+    ['<本轮用户输入> </本轮用户输入>', '<本轮用户输入> </本轮用户输入>'],
+    // Vỏ tiếng Việt do directive mặc định bản Việt hoá tạo ra cũng phải được bóc.
+    ['Dưới đây là đầu vào lượt này của người dùng:\n<Đầu vào người dùng lượt này>\nhành động\n</Đầu vào người dùng lượt này>', '\nhành động\n'],
+    ['<Đầu vào người dùng lượt này><Đầu vào người dùng lượt này>hành động</Đầu vào người dùng lượt này></Đầu vào người dùng lượt này>', 'hành động'],
+    ['tiền tố<Đầu vào người dùng lượt này>hành động</Đầu vào người dùng lượt này>', 'tiền tố<Đầu vào người dùng lượt này>hành động</Đầu vào người dùng lượt này>'],
+  ])('输入外壳只剥完整包围边界：%s', async (input, expected) => {
+    await runPlotTasksRuntime_ACU({
+      tasks: [{ id: 'input-boundary', name: '输入边界', stage: 1, order: 1, maxRetries: 1,
+        promptGroup: [{ role: 'user', content: '$8' }] }],
+    }, input);
+    expect(mockCallApiWithPlotPreset.mock.calls[0][0][0].content).toBe(expected);
+  });
+
+  it('T16：{zhaohui}/{sulv1} 替换无花括号残留，且单遍内容槽位注入阻止 $1/$8 二次误替换', async () => {
+    mockBuildCombinedWorldbookContentByStrategy.mockResolvedValue('世界书含 $5 和 {zhaohui} 和 zhaohui 和 $&');
+    mockFormatSummaryIndexForPlot.mockReturnValue({ success: true, content: 'AM0001 | 纪要真值' });
+
+    await runPlotTasksRuntime_ACU({
+      recallCount: 25,
+      rateMain: 3,
+      tasks: [{
+        id: 'tpl-order', name: '模板顺序', stage: 1, order: 1, maxRetries: 1,
+        promptGroup: [{
+          role: 'user',
+          content: 'min({zhaohui}, total) / 裸zhaohui / {sulv1} / $1 / $5 / $8',
+        }],
+      }],
+    }, '用户输入含 $5 和 {zhaohui} 和 zhaohui');
+
+    const sent = mockCallApiWithPlotPreset.mock.calls[0][0][0].content;
+    expect(sent).toContain('min(25, total) / 裸25 / 3 /');
+    expect(sent).not.toContain('{25}');
+    expect(sent).not.toContain('{3}');
+    // 世界书与用户输入中的 $5 / {zhaohui} / zhaohui 必须原样保留，不得被二次替换
+    expect(sent).toContain('世界书含 $5 和 {zhaohui} 和 zhaohui 和 $&');
+    expect(sent).toContain('用户输入含 $5 和 {zhaohui} 和 zhaohui');
+    expect(sent).toContain('AM0001 | 纪要真值');
+  });
+
+  it('T16：$7 默认先剥离思考块与 StatusPlaceHolderImpl；$5 不受 contextExcludeRules 误杀且去重双重事件概览壳', async () => {
+    mockGetChatArray.mockReturnValue([
+      { is_user: false, mes: '<think>隐藏推理内容</think>前文正文<StatusPlaceHolderImpl>状态栏噪声</StatusPlaceHolderImpl><p>段落</p>' },
+      { is_user: true, mes: '本轮输入' },
+    ]);
+    mockGetSummaryIndexContentForPlot.mockResolvedValue('<已发生的事件概览>\n| 时间跨度 | 概要 | 编码索引 |\n| 2026-03-01 | 关键事件 | AM0001 |\n</已发生的事件概览>');
+    // 模拟宽泛的 contextExcludeRules：会把非真值槽位中的“关键事件”删掉
+    mockApplyExcludeRulesToText.mockImplementation((text: string) => String(text ?? '').replace(/关键事件/g, '[已排除]'));
+
+    await runPlotTasksRuntime_ACU({
+      contextTurnCount: 1,
+      contextExcludeRules: [{ start: '关键', end: '事件' }],
+      tasks: [{
+        id: 'slot-isolation', name: '槽位隔离', stage: 1, order: 1, maxRetries: 1,
+        promptGroup: [{
+          role: 'user',
+          content: '<已发生的事件概览>\n$5\n</已发生的事件概览>\n$7\n$8',
+        }],
+      }],
+    }, '本轮输入提到关键事件');
+
+    const sent = mockCallApiWithPlotPreset.mock.calls[0][0][0].content;
+    // $7 已彻底剥离思考块与 StatusPlaceHolderImpl 内容
+    expect(sent).toContain('前文正文段落');
+    expect(sent).not.toContain('隐藏推理内容');
+    expect(sent).not.toContain('状态栏噪声');
+    // $5 真值槽位未被 contextExcludeRules 误杀，且没有双重 <已发生的事件概览>
+    expect(sent).toContain('| 2026-03-01 | 关键事件 | AM0001 |');
+    expect(sent.match(/<已发生的事件概览>/g)?.length).toBe(1);
+    expect(sent.match(/<\/已发生的事件概览>/g)?.length).toBe(1);
+    // 非真值槽位（$8）仍正常受 contextExcludeRules 处理
+    expect(sent).toContain('本轮输入提到[已排除]');
+  });
+
 
 });

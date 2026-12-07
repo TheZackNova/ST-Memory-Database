@@ -7,8 +7,7 @@ import { CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V46_ACU, CONTINUATION_PROMPT_
 import { withAgentPromptLayout_ACU } from '../../shared/agent-prompt-layout';
 import { withV46ProgressAdjustment_ACU, withV48EditableSnapshot_ACU, buildV48ContinuationAgentPrompts_ACU, continuationV48DefaultLineage_ACU } from './agent/agent-defaults';
 import { buildV49ContinuationAgentPrompts_ACU, withV50ContinuationQa_ACU } from './agent/agent-defaults';
-import { CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V50_ACU, CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V51_ACU, CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V52_ACU, withV50OutlineQa_ACU } from './defaults';
-import { migrateV51MaintainerQaPrompt_ACU } from './agent/maintainer-prompt';
+import { CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V50_ACU, CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V53_ACU, withV50OutlineQa_ACU } from './defaults';
 import { CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V39_ACU, CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V40_ACU, CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V41_ACU, CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V42_ACU } from './defaults';
 import { CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V43_ACU, CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V44_ACU, CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V45_ACU, buildV42ContinuationOutlinePrompt_ACU, withV43OutlineCreativeIdentity_ACU } from './defaults';
 import { buildV38ContinuationAgentPrompts_ACU, withV39MainAgentSelfNarration_ACU, withV40RoleSelfNarration_ACU, withV41RoleProcedure_ACU, withV42ReadOnceContract_ACU, withV43CreativeIdentity_ACU, withV44IdAutofill_ACU, withV45MainCorrection_ACU } from './agent/agent-defaults';
@@ -33,6 +32,7 @@ import {
   type ContinuationEnvelope_ACU,
   type ContinuationErrorCode_ACU,
   type ContinuationErrorPhase_ACU,
+  CONTINUATION_ERROR_CODES_ACU,
   type ContinuationPromptSegment_ACU,
   type ContinuationSettings_ACU,
   type ContinuationWriteGuard_ACU,
@@ -46,7 +46,7 @@ const STAGE_STATUSES_ACU = ['planning', 'awaiting_review', 'running', 'completed
 const REVISION_REASONS_ACU = ['initial', 'auto_next_stage', 'manual_replan'] as const;
 const STOP_REASONS_ACU = ['manual', 'duration_reached', 'stage_limit_reached', 'outline_validation_failed', 'internal_ai_retry_exhausted', 'generation_retry_exhausted', 'host_input_unavailable', 'api_preset_missing', 'state_invalid', 'chat_changed', 'completed'] as const;
 const ERROR_PHASES_ACU = ['load', 'persist', 'outline_prompt', 'outline_call', 'outline_parse', 'outline_validate', 'turn_prompt', 'turn_call', 'host_send', 'generation_evaluate', 'replan', 'agent_loop', 'agent_delegate', 'agent_persist'] as const;
-const ERROR_CODES_ACU = ['CONTINUATION_CONFIG_MISSING', 'CONTINUATION_CONFIG_NOT_INTEGER', 'CONTINUATION_CONFIG_OUT_OF_RANGE', 'CONTINUATION_STAGE_SIZE_INVALID', 'CONTINUATION_CUSTOM_RANGE_INVALID', 'CONTINUATION_ENVELOPE_INVALID', 'CONTINUATION_CHAT_UNAVAILABLE', 'CONTINUATION_CHAT_CHANGED', 'CONTINUATION_WRITE_GUARD_MISMATCH', 'CONTINUATION_PERSIST_FAILED', 'CONTINUATION_PROMPT_INVALID', 'CONTINUATION_PROMPT_EMPTY', 'CONTINUATION_API_PRESET_MISSING', 'CONTINUATION_MIGRATION_INVALID', 'CONTINUATION_OUTLINE_NOT_OBJECT', 'CONTINUATION_OUTLINE_UNKNOWN_FIELD', 'CONTINUATION_OUTLINE_FIELD_MISSING', 'CONTINUATION_OUTLINE_FIELD_TYPE_INVALID', 'CONTINUATION_OUTLINE_STRING_EMPTY', 'CONTINUATION_OUTLINE_SCHEMA_VERSION_INVALID', 'CONTINUATION_OUTLINE_TOTAL_TURNS_OUT_OF_RANGE', 'CONTINUATION_OUTLINE_NODES_EMPTY', 'CONTINUATION_OUTLINE_NODE_ID_DUPLICATE', 'CONTINUATION_OUTLINE_TURN_ID_DUPLICATE', 'CONTINUATION_OUTLINE_SUGGESTED_TURNS_INVALID', 'CONTINUATION_OUTLINE_NODE_TURN_COUNT_MISMATCH', 'CONTINUATION_OUTLINE_TOTAL_TURNS_MISMATCH', 'CONTINUATION_OUTLINE_PACING_INVALID', 'CONTINUATION_REPLAN_CONTEXT_INVALID', 'CONTINUATION_REPLAN_COMPLETED_PREFIX_CHANGED', 'CONTINUATION_OUTLINE_JSON_INVALID', 'CONTINUATION_INTERNAL_AI_REQUEST_FAILED', 'CONTINUATION_OUTLINE_RETRY_EXHAUSTED', 'CONTINUATION_REVISION_FROZEN', 'CONTINUATION_TURN_INSTRUCTION_EMPTY', 'CONTINUATION_TURN_INSTRUCTION_RETRY_EXHAUSTED', 'CONTINUATION_INTERNAL_REQUEST_STALE', 'CONTINUATION_OPERATION_BUSY', 'CONTINUATION_ORIGIN_INSTRUCTION_EMPTY', 'CONTINUATION_TASK_NOT_FOUND', 'CONTINUATION_TASK_STATE_INVALID', 'CONTINUATION_HOST_INPUT_UNAVAILABLE', 'CONTINUATION_GENERATION_TAGS_MISSING', 'CONTINUATION_GENERATION_FAILED', 'CONTINUATION_GENERATION_TOO_SHORT', 'CONTINUATION_AGENT_PROTOCOL_INVALID', 'CONTINUATION_AGENT_ITERATIONS_EXHAUSTED', 'CONTINUATION_AGENT_BLOCKED', 'CONTINUATION_AGENT_SUBAGENT_FAILED', 'CONTINUATION_AGENT_WRITE_REJECTED', 'CONTINUATION_AGENT_OUTLINE_REPLANNED', 'CONTINUATION_AGENT_SNAPSHOT_INVALID'] as const;
+const ERROR_CODES_ACU = CONTINUATION_ERROR_CODES_ACU;
 const TIMELINE_KINDS_ACU = ['task_created', 'outline_ready', 'turn_sent', 'turn_completed', 'turn_retry', 'stage_completed', 'paused', 'stopped', 'failed'] as const;
 
 function isRecord_ACU(value: unknown): value is Record<string, unknown> {
@@ -1026,16 +1026,19 @@ export function validateContinuationSettings_ACU(raw: unknown): ContinuationSett
 
 function validateSettings_ACU(raw: unknown): ContinuationSettings_ACU {
   if (!isRecord_ACU(raw)) fail_ACU('CONTINUATION_ENVELOPE_INVALID', 'settings phải là đối tượng');
-  // V51 以前沿用已发布的整组重置；V51 只精确升级维护默认段，保留用户编辑。
+  // 内容声明版本强制刷新提示词一次；旧正文随同一信封备份，其余设置不变。
   // 版本号只写进返回值，不就地改 raw：初始化落盘要凭首楼原始版本号判断是否需要写回。
-  if (raw.promptForceDefaultVersion !== CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V51_ACU
-    && raw.promptForceDefaultVersion !== CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V52_ACU) {
+  if (raw.contentSafetyPromptBackup !== undefined && typeof raw.contentSafetyPromptBackup !== 'string') {
+    fail_ACU('CONTINUATION_ENVELOPE_INVALID', 'contentSafetyPromptBackup 必须是字符串');
+  }
+  if (raw.promptForceDefaultVersion !== CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V53_ACU) {
+    raw.contentSafetyPromptBackup ??= JSON.stringify({
+      previousVersion: raw.promptForceDefaultVersion,
+      outlinePrompt: raw.outlinePrompt,
+      agentPrompts: raw.agentPrompts,
+    });
     raw.outlinePrompt = buildDefaultContinuationOutlinePrompt_ACU();
     raw.agentPrompts = buildDefaultContinuationAgentPrompts_ACU();
-  } else if (raw.promptForceDefaultVersion === CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V51_ACU
-    && isRecord_ACU(raw.agentPrompts) && Array.isArray(raw.agentPrompts.maintainer)) {
-    raw.agentPrompts = { ...raw.agentPrompts,
-      maintainer: migrateV51MaintainerQaPrompt_ACU(raw.agentPrompts.maintainer) };
   }
   if (isRecord_ACU(raw.agentPrompts)) delete raw.agentPrompts.reviewer;
   if (isRecord_ACU(raw.agentApiPresets)) delete raw.agentApiPresets.reviewer;
@@ -1096,7 +1099,7 @@ function validateSettings_ACU(raw: unknown): ContinuationSettings_ACU {
   if (!Object.prototype.hasOwnProperty.call(raw, 'storyArcVolumePlan')) raw.storyArcVolumePlan = 'medium';
   if (!Object.prototype.hasOwnProperty.call(raw, 'customStoryArcVolumeCount')) raw.customStoryArcVolumeCount = null;
   const keys = ['stageSize', 'customTurnMin', 'customTurnMax', 'storyArcVolumePlan', 'customStoryArcVolumeCount', 'outlinePreview', 'autoNextStage', 'maxAutomaticStages', 'loopTags', 'loopDelaySeconds', 'totalDurationMinutes', 'retryDelaySeconds', 'generationRetryLimit', 'internalAiRetryLimit', 'minGenerationTokens', 'maxConsecutivePressureTurns', 'storyWindowFloors', 'agentHistoryTokenBudget', 'storyTailFloors', 'agentReadTokenBudget', 'agentReadFallbackTokens', 'finalReview', 'workflow', 'webResearch', 'contextExtractRules', 'contextExcludeRules', 'agentRunBudget', 'apiPresetMode', 'fixedApiPresetName', 'promptCacheEnabled', 'agentApiPresets', 'outlinePrompt', 'agentPrompts'];
-  requireKeys_ACU(raw, keys, 'settings', ['promptForceDefaultVersion']);
+  requireKeys_ACU(raw, keys, 'settings', ['promptForceDefaultVersion', 'contentSafetyPromptBackup']);
   if (!['short', 'standard', 'long', 'custom'].includes(raw.stageSize as string)) fail_ACU('CONTINUATION_ENVELOPE_INVALID', 'stageSize không hợp lệ');
   const customTurnMin = raw.customTurnMin === null ? null : requireInteger_ACU(raw.customTurnMin, 'settings.customTurnMin', 1);
   const customTurnMax = raw.customTurnMax === null ? null : requireInteger_ACU(raw.customTurnMax, 'settings.customTurnMax', 1);
@@ -1125,7 +1128,8 @@ function validateSettings_ACU(raw: unknown): ContinuationSettings_ACU {
     promptCacheEnabled: false,
     agentApiPresets: validateAgentApiPresets_ACU(raw.agentApiPresets),
     outlinePrompt: validateContinuationPromptSegments_ACU(raw.outlinePrompt, 'load', 'CONTINUATION_ENVELOPE_INVALID'), agentPrompts: validateAgentPrompts_ACU(raw.agentPrompts),
-    promptForceDefaultVersion: CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V52_ACU,
+    promptForceDefaultVersion: CONTINUATION_PROMPT_FORCE_DEFAULT_VERSION_V53_ACU,
+    ...(raw.contentSafetyPromptBackup !== undefined ? { contentSafetyPromptBackup: raw.contentSafetyPromptBackup as string } : {}),
   };
 }
 
@@ -1441,10 +1445,23 @@ export class FirstFloorContinuationStore_ACU {
       const chatStillActive = getChatArray_ACU() === context.chat && getChatArray_ACU()[0] === context.firstMessage && getActiveChatStorageIdentity_ACU(context.chat) === context.chatIdentity;
       if (primarySaveAttempted && chatStillActive) {
         try { await saveChatToHostStrict_ACU(); }
-        catch (rollbackError) { fail_ACU('CONTINUATION_PERSIST_FAILED', 'Lưu trạng thái viết tiếp thông minh và khôi phục đều thất bại', { primaryMessage: error instanceof Error ? error.message : String(error), rollbackMessage: rollbackError instanceof Error ? rollbackError.message : String(rollbackError) }); }
+        catch (rollbackError) {
+          const primaryMessage = error instanceof Error ? error.message : String(error);
+          const rollbackMessage = rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+          fail_ACU(
+            'CONTINUATION_PERSIST_FAILED',
+            `Lưu trạng thái Viết tiếp thông minh và khôi phục đều thất bại: ${primaryMessage}${rollbackMessage ? `(khôi phục thất bại: ${rollbackMessage})` : ''}`,
+            { primaryMessage, rollbackMessage },
+          );
+        }
       }
       if (error instanceof ContinuationValidationError_ACU) throw error;
-      fail_ACU('CONTINUATION_PERSIST_FAILED', 'Lưu trạng thái viết tiếp thông minh thất bại', { message: error instanceof Error ? error.message : String(error) });
+      const saveMessage = error instanceof Error ? error.message : String(error);
+      fail_ACU(
+        'CONTINUATION_PERSIST_FAILED',
+        `Lưu trạng thái Viết tiếp thông minh thất bại${saveMessage ? `：${saveMessage}` : ''}`,
+        { message: saveMessage },
+      );
     }
   }
 

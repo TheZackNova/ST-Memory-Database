@@ -58,7 +58,7 @@
             <AcuTextarea
               :model-value="getSkillDraft(entry).description"
               label="Mô tả Skill"
-              placeholder="Mô tả công dụng của mục Sổ thế giới này; để trống thì không ghi vào metadata Skill."
+              placeholder="Mô tả công dụng của mục sổ thế giới này, để trống thì không ghi thông tin Skill."
               :rows="2"
               :max-rows="6"
               auto-resize
@@ -67,7 +67,7 @@
             <AcuTextarea
               :model-value="getSkillDraft(entry).triggerWhen"
               label="Thời điểm kích hoạt"
-              placeholder="Nêu khi nào Agent nên chọn mục này; để trống thì không ghi vào metadata Skill."
+              placeholder="Mô tả khi nào Agent nên chọn mục sổ thế giới này, để trống thì không ghi thông tin Skill."
               :rows="2"
               :max-rows="6"
               auto-resize

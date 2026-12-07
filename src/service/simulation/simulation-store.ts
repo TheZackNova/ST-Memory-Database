@@ -7,6 +7,7 @@ import type { WorldChronicleArchiveDetail_ACU, WorldChronicleArchiveSnapshot_ACU
 import { WORLD_SIMULATION_CHRONICLE_ARCHIVE_SCHEMA_VERSION_ACU } from './agent/agent-model';
 import { validateWorldSimulationAgentPrompts_ACU } from './agent/prompt-template';
 import {
+  WORLD_SIMULATION_ERROR_CODES_ACU,
   WORLD_SIMULATION_FIRST_FLOOR_FIELD_ACU,
   WORLD_CHRONICLE_OVERVIEW_CAP_ACU,
   WORLD_CHRONICLE_HOT_WINDOW_ACU,
@@ -59,7 +60,7 @@ const normalizeLegacyEnum_ACU = <T extends string>(allowed: readonly T[], legacy
   const mapped = typeof value === 'string' ? legacy[value] : undefined;
   return mapped ?? enum_ACU(value, allowed, path, phase);
 };
-const ERROR_CODES_ACU = ['WORLD_SIMULATION_ENVELOPE_INVALID', 'WORLD_SIMULATION_CHAT_UNAVAILABLE', 'WORLD_SIMULATION_CHAT_CHANGED', 'WORLD_SIMULATION_ANCHOR_INVALID', 'WORLD_SIMULATION_ANCHOR_STALE', 'WORLD_SIMULATION_REVISION_CONFLICT', 'WORLD_SIMULATION_PERSIST_FAILED', 'WORLD_SIMULATION_SNAPSHOT_INVALID', 'WORLD_SIMULATION_EVIDENCE_UNAUTHORIZED', 'WORLD_SIMULATION_AGENT_PROTOCOL_INVALID', 'WORLD_SIMULATION_API_PRESET_MISSING', 'WORLD_SIMULATION_CONFIG_INVALID'] as const;
+const ERROR_CODES_ACU = WORLD_SIMULATION_ERROR_CODES_ACU;
 const ERROR_PHASES_ACU = ['load', 'persist', 'anchor', 'agent_persist', 'agent_loop', 'agent_delegate', 'handoff_summary'] as const;
 
 export const WORLD_SIMULATION_STATE_FIELD_ACU = '_qrf_world_simulation_state';
@@ -465,7 +466,7 @@ function validateRumors_ACU(raw: unknown, actorIds: ReadonlySet<string>, phase: 
 
 function validateSettings_ACU(raw: unknown, phase: WorldSimulationErrorPhase_ACU): WorldSimulationEnvelope_ACU['settings'] {
   if (!isRecord_ACU(raw)) fail_ACU('settings phải là đối tượng', phase, { path: 'settings' });
-  exactKeys_ACU(raw, ['autoTriggerEnabled', 'agentHistoryTokenBudget', 'agentReadTokenBudget', 'agentReadFallbackTokens', 'agentRunBudget', 'apiPresetMode', 'fixedApiPresetName', 'agentApiPresets', 'agentPrompts'], ['webResearch', 'promptForceDefaultVersion', 'planPreview', 'dynamics', 'workflow', 'projection'], 'settings', phase);
+  exactKeys_ACU(raw, ['autoTriggerEnabled', 'agentHistoryTokenBudget', 'agentReadTokenBudget', 'agentReadFallbackTokens', 'agentRunBudget', 'apiPresetMode', 'fixedApiPresetName', 'agentApiPresets', 'agentPrompts'], ['webResearch', 'promptForceDefaultVersion', 'contentSafetyPromptBackup', 'planPreview', 'dynamics', 'workflow', 'projection'], 'settings', phase);
   if (!isRecord_ACU(raw.agentRunBudget)) fail_ACU('settings.agentRunBudget phải là đối tượng', phase);
   exactKeys_ACU(raw.agentRunBudget, ['maxIterations', 'maxDelegations', 'maxSameAgent', 'maxConcurrent', 'maxReads', 'maxExtraReads'], [], 'settings.agentRunBudget', phase);
   const budget = {
@@ -486,6 +487,15 @@ function validateSettings_ACU(raw: unknown, phase: WorldSimulationErrorPhase_ACU
     exactKeys_ACU(value, ['mode', 'presetName'], [], `settings.agentApiPresets.${key}`, phase);
     agentApiPresets[key] = { mode: enum_ACU(value.mode, ['current', 'fixed'] as const, `settings.agentApiPresets.${key}.mode`, phase), presetName: string_ACU(value.presetName, `settings.agentApiPresets.${key}.presetName`, phase, true) };
   }
+  if (raw.contentSafetyPromptBackup !== undefined && typeof raw.contentSafetyPromptBackup !== 'string') {
+    fail_ACU('settings.contentSafetyPromptBackup 必须是字符串', phase);
+  }
+  const contentSafetyPromptBackup = raw.contentSafetyPromptBackup ?? (
+    raw.promptForceDefaultVersion !== WORLD_SIMULATION_PROMPT_VERSION_ACU
+      ? JSON.stringify({ previousVersion: raw.promptForceDefaultVersion, agentPrompts: raw.agentPrompts })
+      : undefined
+  );
+
   // requirements-maintainer 已退役。存量提示词组里的该键在校验前就地丢弃，避免严格键校验以「未知角色」拒绝整包。
   if (Object.prototype.hasOwnProperty.call(raw.agentPrompts, 'requirements-maintainer')) delete raw.agentPrompts['requirements-maintainer'];
   // 旧版本直接重置全部提示词，不依赖旧正文或指纹；当前版本仍严格校验用户编辑。
@@ -562,6 +572,7 @@ function validateSettings_ACU(raw: unknown, phase: WorldSimulationErrorPhase_ACU
     agentApiPresets,
     agentPrompts,
     promptForceDefaultVersion: WORLD_SIMULATION_PROMPT_VERSION_ACU,
+    ...(contentSafetyPromptBackup !== undefined ? { contentSafetyPromptBackup: contentSafetyPromptBackup as string } : {}),
     dynamics,
     workflow,
     projection,
@@ -838,10 +849,25 @@ export class FirstFloorWorldSimulationStore_ACU {
       const stillActive = getChatArray_ACU() === context.chat && getChatArray_ACU()[0] === context.firstMessage && getActiveChatStorageIdentity_ACU(context.chat) === context.chatIdentity;
       if (saveAttempted && stillActive) {
         try { await saveChatToHostStrict_ACU(); }
-        catch (rollbackError) { reject_ACU('WORLD_SIMULATION_PERSIST_FAILED', 'persist', 'Lưu trạng thái mô phỏng thế giới và khôi phục đều thất bại', { primaryMessage: error instanceof Error ? error.message : String(error), rollbackMessage: rollbackError instanceof Error ? rollbackError.message : String(rollbackError) }); }
+        catch (rollbackError) {
+          const primaryMessage = error instanceof Error ? error.message : String(error);
+          const rollbackMessage = rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+          reject_ACU(
+            'WORLD_SIMULATION_PERSIST_FAILED',
+            'persist',
+            `Lưu trạng thái Mô phỏng thế giới và khôi phục đều thất bại: ${primaryMessage}${rollbackMessage ? `(khôi phục thất bại: ${rollbackMessage})` : ''}`,
+            { primaryMessage, rollbackMessage },
+          );
+        }
       }
       if (error instanceof WorldSimulationValidationError_ACU) throw error;
-      reject_ACU('WORLD_SIMULATION_PERSIST_FAILED', 'persist', 'Lưu trạng thái mô phỏng thế giới thất bại', { message: error instanceof Error ? error.message : String(error) });
+      const saveMessage = error instanceof Error ? error.message : String(error);
+      reject_ACU(
+        'WORLD_SIMULATION_PERSIST_FAILED',
+        'persist',
+        `Lưu trạng thái Mô phỏng thế giới thất bại${saveMessage ? `：${saveMessage}` : ''}`,
+        { message: saveMessage },
+      );
     }
   }
 

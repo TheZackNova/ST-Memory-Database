@@ -25,7 +25,7 @@ const busy = ref(false);
 const canContinue = ref(false);
 const awaitingHostResult = ref(false);
 const originInstruction = ref('');
-const statusText = ref('尚未创建任务');
+const statusText = ref('Chưa tạo tác vụ');
 const initialize = vi.fn(async () => undefined);
 const refresh = vi.fn();
 const continueTask = vi.fn(async () => undefined);
@@ -115,7 +115,7 @@ function setTask(status = 'paused', pending = false): void {
   activeRevision.value = task.value.stages[0].revisions[0];
   canContinue.value = status === 'paused';
   awaitingHostResult.value = pending;
-  statusText.value = pending ? '等待宿主正文' : status;
+  statusText.value = pending ? 'Đang chờ nội dung từ máy chủ' : status;
 }
 
 async function mountPage() {
@@ -183,7 +183,7 @@ beforeEach(() => {
   canContinue.value = false;
   awaitingHostResult.value = false;
   originInstruction.value = '';
-  statusText.value = '尚未创建任务';
+  statusText.value = 'Chưa tạo tác vụ';
   chatTick.value = 0;
   chatMutationTick.value = 0;
   Object.assign(requirementModule, { draft: '[]', dirty: false, error: '', saving: false });
@@ -216,14 +216,14 @@ function setSettings(): void {
       finalReviewer: { mode: 'inherit', presetName: '' },
       webResearcher: { mode: 'inherit', presetName: '' },
     },
-    outlinePrompt: [{ role: 'system', content: '规划', enabled: true, deletable: true }],
+    outlinePrompt: [{ role: 'system', content: 'Lập kế hoạch', enabled: true, deletable: true }],
     agentPrompts: {
       main: [{ role: 'system', content: '主控', enabled: true, deletable: true }],
-      arcArchitect: [{ role: 'system', content: '总纲', enabled: true, deletable: true }],
+      arcArchitect: [{ role: 'system', content: 'Tổng cương', enabled: true, deletable: true }],
       maintainer: [{ role: 'system', content: '维护', enabled: true, deletable: true }],
-      mainlinePlanner: [{ role: 'system', content: '主线', enabled: true, deletable: true }],
+      mainlinePlanner: [{ role: 'system', content: 'Tuyến chính', enabled: true, deletable: true }],
       beatPlanner: [{ role: 'system', content: '节拍', enabled: true, deletable: true }],
-      reviewer: [{ role: 'system', content: '审查', enabled: true, deletable: true }],
+      reviewer: [{ role: 'system', content: 'Kiểm duyệt', enabled: true, deletable: true }],
       finalReviewer: [{ role: 'system', content: '终审', enabled: true, deletable: true }],
       webResearcher: [{ role: 'system', content: '检索', enabled: true, deletable: true }],
     },
@@ -365,7 +365,7 @@ describe('ContinuationPage', () => {
     const { app, el } = await mountPage();
     const input = chatInput(el);
 
-    expect(el.textContent).toContain('Nhập chỉ dẫn mới rồi gửi để tiếp tục.');
+    expect(el.textContent).toContain('Nhập chỉ thị mới rồi gửi để tiếp tục.');
     typeInto(input, '从当前进度继续');
     await nextTick();
     buttonByText(el, 'Gửi')!.click();
@@ -620,7 +620,7 @@ describe('ContinuationPage', () => {
     buttonByText(el, 'Xóa sạch một chạm')!.click();
     await nextTick();
     expect(clearData).not.toHaveBeenCalled();
-    expect(el.textContent).toContain('Các tầng nội dung tiểu thuyết không bị ảnh hưởng');
+    expect(el.textContent).toContain('Xóa trống sẽ xóa tác vụ viết tiếp hiện tại, bản ghi phiên và các tài liệu cục bộ như phục bút/dàn ý tổng/bách khoa, không ảnh hưởng nội dung truyện, sau đó có thể lập kế hoạch lại.');
     buttonByText(el, 'Xác nhận xóa sạch')!.click();
     await nextTick();
     expect(clearData).toHaveBeenCalledOnce();
@@ -677,8 +677,8 @@ describe('ContinuationPage', () => {
       expect(el.textContent).toContain('Hạn mức đọc kỹ khi sắp tóm tắt');
       expect(el.textContent).toContain('Giới hạn lượt áp lực cao liên tiếp');
       expect(el.textContent).toContain('Giới hạn đọc mỗi lô của duyệt cuối');
-      expect(el.textContent).toContain('Khi tắt, sẽ không lắp ráp chứng cứ duyệt cuối');
-      expect(el.textContent).toContain('cũng không phát lệnh gọi duyệt cuối');
+      expect(el.textContent).toContain('Duyệt cuối mặc định tắt. Khi bật, trước khi gửi sẽ gọi thêm một lần duyệt cuối để đối chiếu thiết lập sổ thế giới, không tính vào hạn mức của Agent chính; khi tắt thì bỏ qua bước này.');
+      expect(el.textContent).toContain('Duyệt cuối mặc định tắt. Khi bật, trước khi gửi sẽ gọi thêm một lần duyệt cuối để đối chiếu thiết lập sổ thế giới, không tính vào hạn mức của Agent chính; khi tắt thì bỏ qua bước này.');
       expect(el.textContent).toContain('Prompt Agent phụ duyệt cuối trước khi gửi');
       expect(el.textContent).toContain('Khác biệt về chèn cố định: Agent chính, Agent tổng cương, hai loại Agent hoạch định, rà soát tính liên tục và duyệt cuối luôn nhận $OUTLINE_WINDOW hoặc $USER_REQUIREMENTS');
       expect(el.textContent).toContain('Agent bảo trì phục bút và nhận thức không còn được chèn nguyên văn yêu cầu ban đầu, chỉ nhận danh sách yêu cầu người dùng tích lũy');

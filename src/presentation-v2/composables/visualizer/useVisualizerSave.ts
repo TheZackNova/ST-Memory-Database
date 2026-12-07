@@ -28,6 +28,8 @@ import {
   setSpecialIndexLockEnabled_ACU,
 } from '../../../service/runtime/helpers-remaining';
 import { getCurrentWorldbookConfig_ACU } from '../../../service/settings/settings-readers';
+import { isVectorPipelineEnabledForCurrentChat_ACU } from '../../../service/fill-mode/fill-mode-gate';
+
 import { runTableUpdateCommit_ACU } from '../../../service/table/table-update-commit';
 import {
   getLatestAiMessageIndexFromChat_ACU,
@@ -418,7 +420,7 @@ async function saveCurrentDataToChat(
     const table = currentJsonTableData_ACU?.[sheetKey];
     return !!table?.name && isSummaryOrOutlineTable_ACU(String(table.name || ''));
   });
-  if (sourceTableKey && getCurrentWorldbookConfig_ACU().summaryVectorIndexModeEnabled === true) {
+  if (sourceTableKey && isVectorPipelineEnabledForCurrentChat_ACU()) {
     try {
       await enqueueSummaryVectorIndexFlush_ACU({
         sourceTableKey,
@@ -516,7 +518,7 @@ export function useVisualizerSave(interactions: VisualizerSaveInteractions = {})
         const table = currentJsonTableData_ACU?.[sheetKey];
         return !!table?.name && isSummaryOrOutlineTable_ACU(String(table.name || ''));
       });
-      if (sourceTableKey && getCurrentWorldbookConfig_ACU().summaryVectorIndexModeEnabled === true) {
+      if (sourceTableKey && isVectorPipelineEnabledForCurrentChat_ACU()) {
         await enqueueSummaryVectorIndexFlush_ACU({
           sourceTableKey,
           reason: 'visualizer_v2_save',
@@ -577,7 +579,7 @@ export function useVisualizerSave(interactions: VisualizerSaveInteractions = {})
           if (!demotion.ok && demotion.noReplayRoot === true) {
             logDebug_ACU(`[ACU-V2 Visualizer] 聊天无回放根，跳过降级直接 scope-only：${demotion.reason}`);
           } else if (!demotion.ok) {
-            toastStore.error(`Lưu mẫu bị chặn bởi kiểm tra trước hạ cấp: ${demotion.reason || 'hạ cấp template_only_root thất bại.'}`, { muteable: false });
+            toastStore.error(`Lưu mẫu bị chặn bởi kiểm tra giảm cấp: ${demotion.reason || 'Giảm cấp frame gốc chỉ có mẫu thất bại.'}`, { muteable: false });
             return false;
           }
           // 注意：与既有非-mate pristine 分支不同，此处**不得**传 pristineOverride: true。
@@ -628,13 +630,13 @@ export function useVisualizerSave(interactions: VisualizerSaveInteractions = {})
           applyTemplateScopeForCurrentChat_ACU();
         } catch (error) {
           logWarn_ACU('[ACU-V2 Visualizer] mate-only commit saved but applyTemplateScopeForCurrentChat failed:', error);
-          toastStore.warning('Đã lưu mẫu nhưng đồng bộ runtime theo phạm vi mẫu thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
+          toastStore.error('Đã lưu mẫu nhưng đồng bộ runtime theo phạm vi mẫu thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
         }
         try {
           _set_currentJsonTableData_ACU(cloneData(orderedData));
         } catch (error) {
           logWarn_ACU('[ACU-V2 Visualizer] mate-only commit saved but runtime data synchronization failed:', error);
-          toastStore.warning('Đã lưu cấu hình toàn cục nhưng đồng bộ dữ liệu runtime thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
+          toastStore.error('Đã lưu cấu hình toàn cục nhưng đồng bộ dữ liệu runtime thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
         }
         let lockSaveFailed = false;
         if (options.hasPendingLocks) {
@@ -643,7 +645,7 @@ export function useVisualizerSave(interactions: VisualizerSaveInteractions = {})
           } catch (error) {
             lockSaveFailed = true;
             logWarn_ACU('[ACU-V2 Visualizer] mate-only commit saved but lock drafts failed:', error);
-            toastStore.warning('Đã lưu cấu hình toàn cục nhưng chưa lưu cài đặt khóa bảng; vui lòng thử lưu lại.', { muteable: false });
+            toastStore.error('Đã lưu cấu hình toàn cục nhưng chưa lưu cài đặt khóa bảng; vui lòng thử lưu lại.', { muteable: false });
           }
         }
         if (isSqliteMode()) {
@@ -651,14 +653,14 @@ export function useVisualizerSave(interactions: VisualizerSaveInteractions = {})
             await reloadStorageProvider();
           } catch (error) {
             logWarn_ACU('[ACU-V2 Visualizer] mate-only commit saved but reloadStorageProvider failed:', error);
-            toastStore.warning('Đã lưu cấu hình toàn cục nhưng làm mới runtime SQLite thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
+            toastStore.error('Đã lưu cấu hình toàn cục nhưng làm mới runtime SQLite thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
           }
         }
         try {
           await refreshMergedDataAndNotify_ACU();
         } catch (error) {
           logWarn_ACU('[ACU-V2 Visualizer] mate-only commit saved but refreshMergedDataAndNotify failed:', error);
-          toastStore.warning('Đã lưu cấu hình toàn cục nhưng làm mới dữ liệu gộp thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
+          toastStore.error('Đã lưu cấu hình toàn cục nhưng làm mới dữ liệu gộp thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
         }
         try {
           (topLevelWindow_ACU as any).AutoCardUpdaterAPI?._notifyTableUpdate?.();
@@ -765,7 +767,7 @@ export function useVisualizerSave(interactions: VisualizerSaveInteractions = {})
               }
               const selected = (decision.choices || []).find(choice => choice.id === selectedId);
               if (!selected) {
-                toastStore.error(`schema migration trả về lựa chọn không hợp lệ: ${decision.sheetKey}.`, { muteable: false });
+                toastStore.error(`Di chuyển cấu trúc bảng trả về lựa chọn không hợp lệ: ${decision.sheetKey}.`, { muteable: false });
                 return false;
               }
               schemaMigrationIntents[decision.sheetKey] = cloneData(selected.intent);
@@ -777,7 +779,7 @@ export function useVisualizerSave(interactions: VisualizerSaveInteractions = {})
               pendingLockChanges: cloneData(visualizer.pendingLockChanges), lockDirty: visualizer.lockDirty,
             };
             if (!sameTemplateValue_ACU(preflightSnapshot, currentChoiceSnapshot)) {
-              toastStore.warning('Cấu trúc mẫu đã thay đổi trong lúc chọn schema migration; vui lòng lưu lại.', { muteable: false });
+              toastStore.warning('Cấu trúc mẫu đã thay đổi trong lúc chọn di chuyển cấu trúc bảng; vui lòng lưu lại.', { muteable: false });
               return false;
             }
             preflight = await preflightSchemaMigrations_ACU({
@@ -794,7 +796,7 @@ export function useVisualizerSave(interactions: VisualizerSaveInteractions = {})
             && confirmationIssues.length === preflight.blockers.length
             && confirmationIssues.every(issue => issue.code === 'DESTRUCTIVE_COLUMN_DROP_CONFIRMATION_REQUIRED');
           if (!onlyDestructiveDropConfirmation) {
-            toastStore.error(`Cấu trúc mẫu không qua được schema migration preflight: ${preflight.blockers.join('; ')}`, { muteable: false });
+            toastStore.error(`Cấu trúc mẫu không qua kiểm tra trước di chuyển cấu trúc bảng: ${preflight.blockers.join('; ')}`, { muteable: false });
             return false;
           }
           const confirmed = interactions.confirmDestructiveSchemaChange
@@ -830,7 +832,7 @@ export function useVisualizerSave(interactions: VisualizerSaveInteractions = {})
             destructiveChangeConfirmed: true,
           });
           if (preflight.blockers.length > 0) {
-            toastStore.error(`Cấu trúc mẫu không qua được schema migration preflight đã xác nhận: ${preflight.blockers.join('; ')}`, { muteable: false });
+            toastStore.error(`Cấu trúc mẫu không qua kiểm tra trước di chuyển cấu trúc bảng đã xác nhận: ${preflight.blockers.join('; ')}`, { muteable: false });
             return false;
           }
         }
@@ -859,7 +861,7 @@ export function useVisualizerSave(interactions: VisualizerSaveInteractions = {})
           && new Set(actionKeys).size === actionKeys.length
           && actionKeys.every(sheetKey => expectedSchemaKeys.includes(sheetKey));
         if (!actionValid) {
-          toastStore.error('Kiểm tra trước cấu trúc mẫu không trả về migration hoặc rebase action cho từng Sheet thay đổi, đã từ chối lưu.', { muteable: false });
+          toastStore.error('Kiểm tra trước cấu trúc mẫu không trả về thao tác di chuyển hoặc dựng lại nền cho mọi bảng thay đổi, đã từ chối lưu.', { muteable: false });
           return false;
         }
         for (const [sheetKey, mode] of Object.entries(applyModes)) {
@@ -877,7 +879,7 @@ export function useVisualizerSave(interactions: VisualizerSaveInteractions = {})
           lockDirty: visualizer.lockDirty,
         };
         if (!sameTemplateValue_ACU(preflightSnapshot, currentPreflightSnapshot)) {
-          toastStore.warning('Cấu trúc mẫu đã thay đổi trong lúc schema migration preflight; vui lòng lưu lại.', { muteable: false });
+          toastStore.warning('Cấu trúc mẫu đã thay đổi trong lúc kiểm tra trước di chuyển cấu trúc bảng; vui lòng lưu lại.', { muteable: false });
           return false;
         }
       }
@@ -953,7 +955,7 @@ export function useVisualizerSave(interactions: VisualizerSaveInteractions = {})
         if (!demotion.ok && demotion.noReplayRoot === true) {
           logDebug_ACU(`[ACU-V2 Visualizer] 聊天无回放根，跳过降级直接 scope-only：${demotion.reason}`);
         } else if (!demotion.ok) {
-          toastStore.error(`Lưu mẫu bị chặn bởi kiểm tra trước hạ cấp: ${demotion.reason || 'hạ cấp template_only_root thất bại.'}`, { muteable: false });
+          toastStore.error(`Lưu mẫu bị chặn bởi kiểm tra giảm cấp: ${demotion.reason || 'Giảm cấp frame gốc chỉ có mẫu thất bại.'}`, { muteable: false });
           return false;
         }
         const scopeOnlyBaseline = visualizer.templateBaseData && Object.keys(visualizer.templateBaseData).length > 0
@@ -985,7 +987,7 @@ export function useVisualizerSave(interactions: VisualizerSaveInteractions = {})
             }
           } catch (error) {
             logWarn_ACU('[ACU-V2 Visualizer] scope-only 模板保存后 deletedSheetKeys 痕迹清理失败:', error);
-            toastStore.warning('Đã lưu mẫu nhưng dọn dấu vết lưu trữ của bảng đã xóa thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
+            toastStore.error('Đã lưu mẫu nhưng dọn dấu vết lưu trữ của bảng đã xóa thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
           }
         }
       } else {
@@ -1013,13 +1015,13 @@ export function useVisualizerSave(interactions: VisualizerSaveInteractions = {})
         applyTemplateScopeForCurrentChat_ACU();
       } catch (error) {
         logWarn_ACU('[ACU-V2 Visualizer] template commit saved but applyTemplateScopeForCurrentChat failed:', error);
-        toastStore.warning('Đã lưu mẫu nhưng đồng bộ runtime theo phạm vi mẫu thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
+        toastStore.error('Đã lưu mẫu nhưng đồng bộ runtime theo phạm vi mẫu thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
       }
       try {
         _set_currentJsonTableData_ACU(cloneData(orderedData));
       } catch (error) {
         logWarn_ACU('[ACU-V2 Visualizer] template commit saved but runtime data synchronization failed:', error);
-        toastStore.warning('Đã lưu mẫu nhưng đồng bộ dữ liệu runtime thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
+        toastStore.error('Đã lưu mẫu nhưng đồng bộ dữ liệu runtime thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
       }
       for (const sheetKey of deletedSheetKeys) {
         delete visualizer.tableLockDrafts[sheetKey];
@@ -1029,7 +1031,7 @@ export function useVisualizerSave(interactions: VisualizerSaveInteractions = {})
         for (const sheetKey of deletedSheetKeys) deleteTableLocksForSheet_ACU(sheetKey);
       } catch (error) {
         logWarn_ACU('[ACU-V2 Visualizer] template commit saved but deleted-sheet lock cleanup failed:', error);
-        toastStore.warning('Đã lưu mẫu nhưng dọn trạng thái khóa của bảng đã xóa thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
+        toastStore.error('Đã lưu mẫu nhưng dọn trạng thái khóa của bảng đã xóa thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
       }
       let lockSaveFailed = false;
       const hasPendingLocks = visualizer.lockDirty || visualizer.pendingLockChanges.length > 0;
@@ -1038,14 +1040,14 @@ export function useVisualizerSave(interactions: VisualizerSaveInteractions = {})
       } catch (error) {
         lockSaveFailed = true;
         logWarn_ACU('[ACU-V2 Visualizer] template commit saved but lock drafts failed:', error);
-        toastStore.warning('Đã lưu mẫu nhưng chưa lưu cài đặt khóa bảng; vui lòng thử lưu lại.', { muteable: false });
+        toastStore.error('Đã lưu mẫu nhưng chưa lưu cài đặt khóa bảng; vui lòng thử lưu lại.', { muteable: false });
       }
       if (isSqliteMode()) {
         try {
           await reloadStorageProvider();
         } catch (error) {
           logWarn_ACU('[ACU-V2 Visualizer] template commit saved but reloadStorageProvider failed:', error);
-          toastStore.warning('Đã lưu mẫu nhưng làm mới runtime SQLite thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
+          toastStore.error('Đã lưu mẫu nhưng làm mới runtime SQLite thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
         }
       }
       if (deletedSummarySheetKeys.length > 0) {
@@ -1054,21 +1056,21 @@ export function useVisualizerSave(interactions: VisualizerSaveInteractions = {})
             const table = orderedData[sheetKey];
             return !!table?.name && isSummaryOrOutlineTable_ACU(String(table.name));
           });
-          if (sourceTableKey && getCurrentWorldbookConfig_ACU().summaryVectorIndexModeEnabled === true) {
+          if (sourceTableKey && isVectorPipelineEnabledForCurrentChat_ACU()) {
             await enqueueSummaryVectorIndexFlush_ACU({ sourceTableKey, reason: 'visualizer_v2_template_sheet_delete' });
           } else if (!hasRemainingSummarySheet) {
             await deleteCurrentSummaryVectorIndexFromChat_ACU();
           }
         } catch (error) {
           logWarn_ACU('[ACU-V2 Visualizer] template commit saved but summary vector index cleanup failed:', error);
-          toastStore.warning('Đã lưu mẫu nhưng dọn chỉ mục vector tóm tắt thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
+          toastStore.error('Đã lưu mẫu nhưng dọn chỉ mục vector tóm tắt thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
         }
       }
       try {
         await refreshMergedDataAndNotify_ACU();
       } catch (error) {
         logWarn_ACU('[ACU-V2 Visualizer] template commit saved but refreshMergedDataAndNotify failed:', error);
-        toastStore.warning('Đã lưu mẫu nhưng làm mới dữ liệu gộp thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
+        toastStore.error('Đã lưu mẫu nhưng làm mới dữ liệu gộp thất bại; vui lòng nạp lại cuộc trò chuyện hiện tại rồi thử lại.', { muteable: false });
       }
       try {
         (topLevelWindow_ACU as any).AutoCardUpdaterAPI?._notifyTableUpdate?.();

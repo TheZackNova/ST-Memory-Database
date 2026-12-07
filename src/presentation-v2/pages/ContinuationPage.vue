@@ -1,6 +1,6 @@
 <template>
   <section class="acu-v2-continuation-page">
-    <AcuPanel title="Phiên Agent" description="Dùng như trò chuyện với coding agent: nhập bất cứ lúc nào, ngắt bất cứ lúc nào. Agent chính giao Agent phụ khi cần và quản lý dàn ý, nội dung cuối cùng vẫn do mô hình SillyTavern tạo.">
+    <AcuPanel title="Phiên Agent" description="Nhập và ngắt bất cứ lúc nào như trò chuyện với trợ lý. Agent chính lo phân việc và quản lý dàn ý, nội dung chính cuối cùng vẫn do mô hình của SillyTavern tạo.">
       <ContinuationChat
         :task="runtime.task.value"
         :entries="session.entries.value"
@@ -20,7 +20,7 @@
       />
     </AcuPanel>
 
-    <AcuPanel v-if="runtime.task.value && runtime.task.value.status === 'awaiting_outline_review' && runtime.activeRevision.value" title="Dàn ý chờ xác nhận" description="Trước khi xác nhận, tầng miền sẽ chạy lại kiểm tra Schema nghiêm ngặt và revision; trang không ghi trực tiếp vào mảng chat.">
+    <AcuPanel v-if="runtime.task.value && runtime.task.value.status === 'awaiting_outline_review' && runtime.activeRevision.value" title="Dàn ý chờ xác nhận" description="Trước khi xác nhận sẽ tự rà lại định dạng và phiên bản, đạt mới có hiệu lực, không sửa nhầm thẳng vào lịch sử trò chuyện.">
       <AcuTextarea :model-value="outlineDraft" :rows="16" @update:model-value="outlineDraft = $event" />
       <p v-if="outlineDraftError" class="acu-v2-continuation-page__error">{{ outlineDraftError }}</p>
       <div class="acu-v2-continuation-page__actions">
@@ -30,7 +30,7 @@
 
     <!-- 会话独占整宽，资料与设置并列在其下：会话是主操作面，资料与设置是查阅面。 -->
     <AcuPanelGrid class="acu-v2-continuation-page__layout">
-      <AcuPanel title="Tài liệu hiện có" description="Dàn ý giai đoạn và tài liệu cục bộ đều có thể sửa và lưu trực tiếp; xóa sạch một chạm chỉ bỏ tác vụ, bản ghi phiên và tài liệu cục bộ, không động tới nội dung tiểu thuyết.">
+      <AcuPanel title="Tài liệu hiện có" description="Dàn ý giai đoạn và tài liệu cục bộ đều sửa và lưu trực tiếp được; Xóa trống một chạm chỉ xóa tác vụ, bản ghi và tài liệu, không động tới nội dung truyện.">
         <ContinuationMaterialsPanel
           ref="materialsPanel"
           :task="runtime.task.value"
@@ -42,9 +42,9 @@
         />
       </AcuPanel>
 
-      <AcuPanel v-if="settingsDraft" title="Cài đặt viết tiếp" description="Tự động lưu sau khi sửa; có thể sửa cả khi tác vụ đang chạy, thay đổi sẽ được ghi xuống ở khoảng nghỉ của lượt này và có hiệu lực từ lượt sau. Mục thường dùng hiển thị sẵn, các tham số còn lại gập theo chủ đề, giá trị mặc định đã đáp ứng đa số tình huống.">
+      <AcuPanel v-if="settingsDraft" title="Cài đặt viết tiếp" description="Sửa xong tự lưu, đang chạy cũng sửa được, có hiệu lực từ lượt sau. Các tham số thu gọn còn lại để mặc định là đủ cho đa số trường hợp.">
         <div class="acu-v2-continuation-page__settings-grid">
-          <AcuFormRow label="Dùng gọi công cụ" hint="Khi bật, cả quyết định và bàn giao đều hoàn tất qua gọi hàm; một số kênh không hỗ trợ trường tools sẽ báo lỗi. Có hiệu lực toàn cục, không lưu theo hội thoại.">
+          <AcuFormRow label="Dùng gọi công cụ" hint="Khi bật sẽ dùng gọi công cụ để quyết định và bàn giao; một số kênh không hỗ trợ sẽ báo lỗi. Có hiệu lực toàn cục.">
             <AcuToggle :model-value="runtime.nativeToolEnabled.value" aria-label="Dùng gọi công cụ" @update:model-value="runtime.setNativeToolEnabled($event)" />
           </AcuFormRow>
           <AcuFormRow label="Quy mô giai đoạn" hint="Một giai đoạn lên kế hoạch bao nhiêu lượt nội dung; càng nhiều lượt thì cốt truyện một dàn ý bao phủ càng dài.">
@@ -55,7 +55,7 @@
               <option value="custom">Tùy chỉnh</option>
             </select>
           </AcuFormRow>
-          <AcuFormRow label="Số tập của tổng cương truyện" hint="Tổng cương truyện dự kiến chia thành bao nhiêu tập để đẩy, ảnh hưởng tới việc hoạch định nhịp tổng thể của Agent phụ tổng cương.">
+          <AcuFormRow label="Số tập của tổng cương truyện" hint="Dàn ý tổng của truyện dự kiến chia bao nhiêu quyển, ảnh hưởng việc lập nhịp độ tổng thể.">
             <select v-model="settingsDraft.storyArcVolumePlan">
               <option value="short">Tuyến ngắn (7–8 tập)</option>
               <option value="medium">Tuyến vừa (10–14 tập)</option>
@@ -72,7 +72,7 @@
           <AcuFormRow v-if="settingsDraft.stageSize === 'custom'" label="Số lượt tối đa" hint="Số nguyên từ 1–50.">
             <AcuInput v-model="settingsDraft.customTurnMax" type="number" :min="1" :max="50" />
           </AcuFormRow>
-          <AcuFormRow label="Preset API (mặc định toàn cục)" hint="Tất cả Agent mặc định dùng preset này; khi cần chỉ định riêng cho một Agent, hãy mở «Kênh từng Agent» bên dưới. Agent cần công cụ phải dùng kết nối loại Chat Completion: API tùy chỉnh, preset kết nối SillyTavern Chat Completion hoặc kết nối chính Chat Completion đều được; kết nối Text Completion không trả về được lệnh gọi công cụ.">
+          <AcuFormRow label="Preset API (mặc định toàn cục)" hint="Mọi Agent mặc định dùng preset API này; cần chỉ định riêng thì mở “Các kênh Agent” bên dưới. Agent cần công cụ phải dùng kết nối kiểu Chat Completion, kết nối Text Completion không hỗ trợ gọi công cụ.">
             <AcuSelect
               :options="continuationApiPresetOptions"
               :model-value="continuationApiPresetValue"
@@ -101,7 +101,7 @@
           >
             <p class="acu-v2-continuation-page__meta">{{ continuationCopy.workflow.description }}</p>
             <div class="acu-v2-continuation-page__settings-grid">
-              <AcuFormRow label="Giới hạn trả lại ở duyệt cuối" hint="Số lần instruction-composer sửa tăng dần theo danh sách phản hồi. Phạm vi 1–10.">
+              <AcuFormRow label="Giới hạn trả lại ở duyệt cuối" hint="Số lần tối đa sửa chỉ thị viết theo phản hồi kiểm duyệt, phạm vi 1–10.">
                 <AcuInput v-model="settingsDraft.workflow.reviseLimit" type="number" :min="1" :max="10" />
               </AcuFormRow>
             </div>
@@ -115,13 +115,13 @@
             @toggle="toggleGroup('run')"
           >
             <div class="acu-v2-continuation-page__settings-grid">
-              <AcuFormRow label="Giới hạn giai đoạn tự động" hint="Sau khi tự động đẩy liên tiếp bao nhiêu giai đoạn thì tạm dừng, chờ bạn xác nhận.">
+              <AcuFormRow label="Giới hạn giai đoạn tự động" hint="Tự động đi liên tiếp bao nhiêu giai đoạn thì tạm dừng chờ bạn xác nhận.">
                 <AcuInput v-model="settingsDraft.maxAutomaticStages" type="number" :min="1" />
               </AcuFormRow>
-              <AcuFormRow label="Số lần thử lại nội dung" hint="Số lần thử lại tối đa khi SillyTavern tạo thất bại hoặc bị coi là bị cắt.">
+              <AcuFormRow label="Số lần thử lại nội dung" hint="Số lần thử lại tối đa khi SillyTavern tạo thất bại hoặc nội dung bị cắt.">
                 <AcuInput v-model="settingsDraft.generationRetryLimit" type="number" :min="0" />
               </AcuFormRow>
-              <AcuFormRow label="Số token tối thiểu của nội dung" hint="Nội dung SillyTavern tạo ra thấp hơn giá trị này được coi là bị cắt hoặc lỗi và tự động thử lại, 0 là không kiểm tra.">
+              <AcuFormRow label="Số token tối thiểu của nội dung" hint="Số chữ SillyTavern tạo thấp hơn giá trị này coi như bị cắt và tự thử lại, 0 là không kiểm tra.">
                 <AcuInput v-model="settingsDraft.minGenerationTokens" type="number" :min="0" />
               </AcuFormRow>
               <AcuFormRow label="Số lần thử lại AI nội bộ" hint="Số lần thử lại khi chính Agent gọi API thất bại.">
@@ -130,13 +130,13 @@
               <AcuFormRow label="Độ trễ giữa các lượt (giây)" hint="Chờ bao lâu sau khi mỗi lượt nội dung xong rồi mới bắt đầu lượt tiếp theo.">
                 <AcuInput v-model="settingsDraft.loopDelaySeconds" type="number" :min="0" />
               </AcuFormRow>
-              <AcuFormRow label="Độ trễ thử lại (giây)" hint="Chờ bao lâu sau khi thất bại rồi mới thử lại; gặp giới hạn tốc độ 429 có thể tăng lên.">
+              <AcuFormRow label="Độ trễ thử lại (giây)" hint="Chờ bao lâu sau khi thất bại mới thử lại; hay bị giới hạn tốc độ thì có thể tăng lên.">
                 <AcuInput v-model="settingsDraft.retryDelaySeconds" type="number" :min="0" />
               </AcuFormRow>
-              <AcuFormRow label="Giới hạn lượt áp lực cao liên tiếp" hint="Tích lũy xuyên giai đoạn bao nhiêu lượt không có lượt thường nhật/dư chấn thì bắt buộc sắp xếp một lượt, 0 là không yêu cầu. Độ chặt lỏng của từng giai đoạn do dàn ý tự chọn kiểu nhịp quyết định, ở đây chỉ chặn tình huống cực đoan.">
+              <AcuFormRow label="Giới hạn lượt áp lực cao liên tiếp" hint="Bao nhiêu lượt liên tiếp không có lượt đời thường hoặc chuyển tiếp thì bắt buộc xếp một lượt chậm nhịp, 0 là không giới hạn.">
                 <AcuInput v-model="settingsDraft.maxConsecutivePressureTurns" type="number" :min="0" :max="maxConsecutivePressureTurnsMax" />
               </AcuFormRow>
-              <AcuFormRow label="Thẻ vòng lặp" hint="Phân cách bằng dấu phẩy; nội dung thiếu bất kỳ thẻ nào sẽ bị coi là tạo thất bại và thử lại. Để trống thì không kiểm tra.">
+              <AcuFormRow label="Thẻ vòng lặp" hint="Phân tách bằng dấu phẩy; nội dung chính thiếu bất kỳ thẻ chỉ định nào thì coi là thất bại và thử lại, để trống thì không kiểm tra.">
                 <AcuInput v-model="settingsDraft.loopTags" type="text" />
               </AcuFormRow>
             </div>
@@ -151,19 +151,19 @@
             @toggle="toggleGroup('context')"
           >
             <div class="acu-v2-continuation-page__settings-grid">
-              <AcuFormRow label="Số tầng cửa sổ nội dung có thể đọc" hint="Chỉ chừng này tầng AI gần nhất mới được Agent đọc/tìm kiếm, cốt truyện sớm hơn truy ngược qua kỷ yếu; 0 là không mở đọc nội dung.">
+              <AcuFormRow label="Số tầng cửa sổ nội dung có thể đọc" hint="Agent chỉ đọc được tối đa bấy nhiêu tầng nội dung AI gần nhất, cốt truyện sớm hơn xem kỷ yếu; 0 là không cho đọc nội dung.">
                 <AcuInput v-model="settingsDraft.storyWindowFloors" type="number" :min="0" />
               </AcuFormRow>
-              <AcuFormRow label="Số tầng cuối mục lục có toàn văn" hint="Vài tầng gần nhất được chèn toàn văn làm điểm neo nối tiếp, các tầng còn lại trong cửa sổ chỉ vào mục lục và tra cứu khi cần.">
+              <AcuFormRow label="Số tầng cuối mục lục có toàn văn" hint="Vài tầng gần nhất đưa toàn văn để tiện nối tiếp, tầng sớm hơn chỉ đưa mục lục để tra khi cần.">
                 <AcuInput v-model="settingsDraft.storyTailFloors" type="number" :min="0" />
               </AcuFormRow>
-              <AcuFormRow label="Ngưỡng tự động tóm tắt phiên (token)" hint="Tính theo toàn bộ ngữ cảnh Agent chính thực sự đọc (gồm prompt, kết quả công cụ và báo cáo Agent phụ); vượt ngưỡng sẽ cô đọng các lượt sớm nhất thành báo cáo bàn giao trước khi lượt tiếp theo bắt đầu; 0 là không tóm tắt.">
+              <AcuFormRow label="Ngưỡng tự động tóm tắt phiên (token)" hint="Khi ngữ cảnh tích lũy của Agent chính vượt giá trị này, các lượt sớm nhất sẽ được cô đọng thành bản tóm tắt để tiết kiệm chỗ; 0 là không cô đọng.">
                 <AcuInput v-model="settingsDraft.agentHistoryTokenBudget" type="number" :min="0" />
               </AcuFormRow>
-              <AcuFormRow label="Giới hạn đọc mỗi lô" hint="Một lô công cụ read/search được chèn tối đa bao nhiêu token; vượt quá thì trả lại cả lô. Các lô khác nhau không cộng dồn; nhập số nguyên dương hoặc phần trăm dạng 20% (quy đổi theo ngưỡng tóm tắt).">
+              <AcuFormRow label="Giới hạn đọc mỗi lô" hint="Mỗi lần tra tài liệu đọc tối đa bao nhiêu Token, vượt sẽ bị trả lại; có thể điền số hoặc phần trăm.">
                 <AcuInput v-model="settingsDraft.agentReadTokenBudget" type="text" />
               </AcuFormRow>
-              <AcuFormRow label="Hạn mức đọc kỹ khi sắp tóm tắt (token)" hint="Khi ngữ cảnh sắp kích hoạt tóm tắt, chỉ các lần đọc một lô không vượt quá kích thước này mới được cho qua; mặc định 6000.">
+              <AcuFormRow label="Hạn mức đọc kỹ khi sắp tóm tắt (token)" hint="Giới hạn Token mỗi lần tra tài liệu khi ngữ cảnh sắp kích hoạt cô đọng, mặc định 6000.">
                 <AcuInput v-model="settingsDraft.agentReadFallbackTokens" type="number" :min="1" />
               </AcuFormRow>
             </div>
@@ -178,22 +178,22 @@
             @toggle="toggleGroup('budget')"
           >
             <div class="acu-v2-continuation-page__settings-grid">
-              <AcuFormRow label="Giới hạn vòng lặp của Agent chính" hint="Số lần ra quyết định tối đa trong một lần lên kế hoạch (giao việc/sửa dàn ý/bàn giao mỗi loại tính một lần; lô công cụ read/search không tính). Phạm vi 1–30.">
+              <AcuFormRow label="Giới hạn vòng lặp của Agent chính" hint="Trong một lượt lập kế hoạch Agent chính quyết định tối đa bao nhiêu lần (giao việc, sửa dàn ý, bàn giao mỗi thứ tính một lần), phạm vi 1–30.">
                 <AcuInput v-model="settingsDraft.agentRunBudget.maxIterations" type="number" :min="1" :max="30" />
               </AcuFormRow>
-              <AcuFormRow label="Giới hạn tổng số lần giao việc" hint="Số tác vụ Agent phụ được giao tối đa trong một lần lên kế hoạch, 0 là cấm giao việc. Phạm vi 0–20.">
+              <AcuFormRow label="Giới hạn tổng số lần giao việc" hint="Một lượt lập kế hoạch giao tối đa bao nhiêu tác vụ cho Agent phụ, 0 là cấm giao việc, phạm vi 0–20.">
                 <AcuInput v-model="settingsDraft.agentRunBudget.maxDelegations" type="number" :min="0" :max="20" />
               </AcuFormRow>
-              <AcuFormRow label="Giới hạn giao việc mỗi Agent" hint="Cùng một Agent phụ được giao tối đa bao nhiêu lần trong một lần lên kế hoạch. Phạm vi 1–10.">
+              <AcuFormRow label="Giới hạn giao việc mỗi Agent" hint="Cùng một Agent phụ được giao tối đa mấy lần trong một lượt, phạm vi 1–10.">
                 <AcuInput v-model="settingsDraft.agentRunBudget.maxSameAgent" type="number" :min="1" :max="10" />
               </AcuFormRow>
-              <AcuFormRow label="Giới hạn giao việc đồng thời" hint="Số Agent phụ chạy đồng thời tối đa trong cùng một đợt; giảm xuống khi API giới hạn tốc độ nghiêm ngặt. Phạm vi 1–6.">
+              <AcuFormRow label="Giới hạn giao việc đồng thời" hint="Một đợt chạy đồng thời tối đa mấy Agent phụ, API dễ bị giới hạn tốc độ thì giảm xuống, phạm vi 1–6.">
                 <AcuInput v-model="settingsDraft.agentRunBudget.maxConcurrent" type="number" :min="1" :max="6" />
               </AcuFormRow>
-              <AcuFormRow label="Giới hạn lô đọc" hint="Số lô công cụ read/search tối đa của Agent chính trong một lần lên kế hoạch, 0 là cấm đọc. Phạm vi 0–30.">
+              <AcuFormRow label="Giới hạn lô đọc" hint="Agent chính tra tài liệu tối đa mấy lần trong một lượt lập kế hoạch, 0 là cấm, phạm vi 0–30.">
                 <AcuInput v-model="settingsDraft.agentRunBudget.maxReads" type="number" :min="0" :max="30" />
               </AcuFormRow>
-              <AcuFormRow label="Giới hạn vòng công cụ của Agent phụ" hint="Ngoài vòng đầu, Agent phụ còn được phép thêm mấy vòng đọc bổ sung read/search, 0 là chỉ dựa vào phần chèn cố định và hạt giống giao việc. Phạm vi 0–10.">
+              <AcuFormRow label="Giới hạn vòng công cụ của Agent phụ" hint="Agent phụ được tra bổ sung tối đa mấy lượt tài liệu, 0 là không tra bổ sung, phạm vi 0–10.">
                 <AcuInput v-model="settingsDraft.agentRunBudget.maxExtraReads" type="number" :min="0" :max="10" />
               </AcuFormRow>
             </div>
@@ -208,14 +208,14 @@
             @toggle="toggleGroup('finalReview')"
           >
             <div class="acu-v2-continuation-page__settings-grid">
-              <AcuFormRow label="Giới hạn đọc mỗi lô của duyệt cuối" hint="Mỗi lô công cụ read/search của duyệt cuối được chèn tối đa bao nhiêu token; vượt quá thì trả lại cả lô. Nhập số nguyên dương hoặc phần trăm dạng 20% (quy đổi theo ngưỡng tóm tắt).">
+              <AcuFormRow label="Giới hạn đọc mỗi lô của duyệt cuối" hint="Mỗi lần duyệt cuối tra sổ thế giới đọc tối đa bao nhiêu Token, vượt sẽ bị trả lại; có thể điền số hoặc phần trăm.">
                 <AcuInput v-model="settingsDraft.finalReview.readTokenBudget" type="text" />
               </AcuFormRow>
-              <AcuFormRow label="Số vòng đọc bổ sung của duyệt cuối" hint="Số lần được phép thêm read/search ngoài vòng đầu của duyệt cuối, 0 là chỉ dùng chứng cứ cố định. Phạm vi 0–10.">
+              <AcuFormRow label="Số vòng đọc bổ sung của duyệt cuối" hint="Duyệt cuối được tra bổ sung sổ thế giới tối đa mấy lượt, 0 là không tra bổ sung, phạm vi 0–10.">
                 <AcuInput v-model="settingsDraft.finalReview.maxExtraReads" type="number" :min="0" :max="10" />
               </AcuFormRow>
             </div>
-            <p class="acu-v2-continuation-page__meta">Duyệt cuối mặc định tắt; khi bật sẽ gọi thêm final-reviewer, xem mục lục Sổ thế giới và bản xem trước các mục khớp, rồi search/read kỹ các mục theo nhu cầu thực tế. Nó dùng giới hạn đọc mỗi lô và vòng công cụ riêng, không chiếm hạn mức đọc của Agent chính. Khi tắt, sẽ không lắp ráp chứng cứ duyệt cuối, không đọc thêm Sổ thế giới và cũng không phát lệnh gọi duyệt cuối.</p>
+            <p class="acu-v2-continuation-page__meta">Duyệt cuối mặc định tắt. Khi bật, trước khi gửi sẽ gọi thêm một lần duyệt cuối để đối chiếu thiết lập sổ thế giới, không tính vào hạn mức của Agent chính; khi tắt thì bỏ qua bước này.</p>
           </AcuDisclosureGroup>
 
           <AcuDisclosureGroup
@@ -226,7 +226,7 @@
             body-id="acu-continuation-group-web-research"
             @toggle="toggleGroup('webResearch')"
           >
-            <p class="acu-v2-continuation-page__meta">Khi bật, trước lần lên kế hoạch đầu tiên của tác vụ mới sẽ tự động giao web-researcher tra rõ nhân vật, tổ chức, năng lực và thiết lập của tác phẩm gốc từ các bách khoa đã tích, ghi theo từng thực thể vào «Kho tư liệu bách khoa» (bảng tài liệu → Tư liệu bách khoa); về sau Agent chính cũng có thể giao lại khi cần. Mọi truy cập ra ngoài chỉ do Agent phụ này thực hiện: Wikipedia và Moegirl kết nối trực tiếp từ trình duyệt, Baidu và việc thu thập trang web được chuyển tiếp qua máy chủ SillyTavern cùng nguồn.</p>
+            <p class="acu-v2-continuation-page__meta">Khi bật, trước lần lập kế hoạch đầu của tác vụ mới sẽ tự lên mạng tra bách khoa, sắp xếp nhân vật và thiết lập của nguyên tác vào “Kho tư liệu bách khoa”, sau đó Agent chính cũng có thể tra lại khi cần.</p>
             <div class="acu-v2-continuation-page__toggles">
               <AcuCheckbox v-model="settingsDraft.webResearch.sources.moegirl" label="Moegirl" />
               <AcuCheckbox v-model="settingsDraft.webResearch.sources.wikipediaZh" label="Wikipedia tiếng Trung" />
@@ -234,22 +234,22 @@
               <AcuCheckbox v-model="settingsDraft.webResearch.sources.baidu" label="Baidu Baike (qua SillyTavern chuyển tiếp)" />
             </div>
             <div class="acu-v2-continuation-page__settings-grid">
-              <AcuFormRow label="Công cụ tìm kiếm" hint="Tìm kiếm dự phòng khi bách khoa không tra được. DuckDuckGo không cần key; Serper / Tavily dùng key đã cấu hình trong «Khóa API» của SillyTavern; SearXNG cần nhập địa chỉ instance.">
+              <AcuFormRow label="Công cụ tìm kiếm" hint="Tìm kiếm dự phòng khi bách khoa không tra được. DuckDuckGo không cần khóa; Serper / Tavily dùng khóa đã cấu hình trong SillyTavern; SearXNG cần điền địa chỉ.">
                 <AcuSelect v-model="settingsDraft.webResearch.searchProvider" :options="webSearchProviderOptions" />
               </AcuFormRow>
               <AcuFormRow v-if="settingsDraft.webResearch.searchProvider === 'searxng'" label="Địa chỉ instance SearXNG" hint="Dạng như https://searx.example.org">
                 <AcuInput v-model="settingsDraft.webResearch.searxngBaseUrl" type="text" />
               </AcuFormRow>
-              <AcuFormRow label="Giới hạn vòng công cụ mỗi lần" hint="Số vòng tìm kiếm/thu thập/tra cứu cục bộ tối đa trong một lần giao việc cho web-researcher. Phạm vi 1–20.">
+              <AcuFormRow label="Giới hạn vòng công cụ mỗi lần" hint="Agent phụ tra cứu bách khoa tra tối đa mấy lượt cho mỗi tác vụ, phạm vi 1–20.">
                 <AcuInput v-model="settingsDraft.webResearch.maxToolRounds" type="number" :min="1" :max="20" />
               </AcuFormRow>
-              <AcuFormRow label="Giới hạn số trang thu thập mỗi lần" hint="Số trang bên ngoài được đọc tối đa trong một lần tra cứu. Nội dung trang chỉ dùng trong ngữ cảnh lần đó của Agent phụ tra cứu, không ghi vào chat. Phạm vi 1–30.">
+              <AcuFormRow label="Giới hạn số trang thu thập mỗi lần" hint="Mỗi lần tra cứu đọc tối đa bao nhiêu trang web; nội dung trang đọc xong bỏ đi, không ghi vào cuộc trò chuyện, phạm vi 1–30.">
                 <AcuInput v-model="settingsDraft.webResearch.maxPages" type="number" :min="1" :max="30" />
               </AcuFormRow>
-              <AcuFormRow label="Giới hạn số ký tự đọc mỗi trang" hint="Giới hạn nội dung một trang mà Agent phụ tra cứu được đọc khi tổng hợp tư liệu; nội dung không được lưu. Phạm vi 500–20000.">
+              <AcuFormRow label="Giới hạn số ký tự đọc mỗi trang" hint="Mỗi trang web đọc tối đa bao nhiêu chữ, nội dung không được lưu, phạm vi 500–20000.">
                 <AcuInput v-model="settingsDraft.webResearch.pageCharLimit" type="number" :min="500" :max="20000" />
               </AcuFormRow>
-              <AcuFormRow label="Danh sách đen tên miền" hint="Các tên miền web_read không được thu thập, phân cách bằng dấu phẩy hoặc xuống dòng; mạng nội bộ và chính SillyTavern luôn bị chặn.">
+              <AcuFormRow label="Danh sách đen tên miền" hint="Tên miền website bị cấm truy cập (phân tách bằng dấu phẩy hoặc xuống dòng); mạng nội bộ và chính SillyTavern mặc định bị chặn.">
                 <AcuTextarea v-model="settingsDraft.webResearch.blockedDomains" :rows="3" />
               </AcuFormRow>
             </div>
@@ -263,7 +263,7 @@
             body-id="acu-continuation-group-channels"
             @toggle="toggleGroup('channels')"
           >
-            <p class="acu-v2-continuation-page__meta">Gán preset API khác nhau cho từng Agent: ví dụ Agent chính dùng mô hình mạnh, Agent phụ rà soát dùng mô hình rẻ và nhanh. «Theo mặc định toàn cục» nghĩa là dùng preset API ở trên.</p>
+            <p class="acu-v2-continuation-page__meta">Gán preset API khác nhau cho từng Agent (ví dụ Agent chính dùng mô hình mạnh, loại kiểm duyệt dùng mô hình rẻ và nhanh). “Theo mặc định toàn cục” nghĩa là dùng preset ở trên.</p>
             <div class="acu-v2-continuation-page__settings-grid">
               <AcuFormRow v-for="channel in agentChannelRoles" :key="channel.role" :label="channel.label">
                 <AcuSelect
@@ -283,7 +283,7 @@
             body-id="acu-continuation-group-rules"
             @toggle="toggleGroup('rules')"
           >
-            <p class="acu-v2-continuation-page__meta">Quy tắc trích xuất chỉ giữ nội dung nằm giữa các dấu «bắt đầu–kết thúc» khớp trong nội dung; quy tắc loại trừ thì loại bỏ các đoạn khớp. Khi cả hai đều trống thì dùng toàn bộ nội dung.</p>
+            <p class="acu-v2-continuation-page__meta">Trích xuất chỉ giữ nội dung giữa thẻ mở và thẻ đóng, loại trừ sẽ bỏ nội dung giữa các thẻ; để trống cả hai thì dùng toàn bộ nội dung chính.</p>
             <AcuRulePairList v-model="settingsDraft.contextExtractRules" label="Quy tắc trích xuất ngữ cảnh" />
             <AcuRulePairList v-model="settingsDraft.contextExcludeRules" label="Quy tắc loại trừ ngữ cảnh" />
           </AcuDisclosureGroup>
@@ -294,7 +294,7 @@
       </AcuPanel>
     </AcuPanelGrid>
 
-    <AcuPanel v-if="settingsDraft" title="Prompt giả Role" description="Chỉ các đoạn được bật mới tham gia lệnh gọi nội bộ; placeholder được phân giải theo nhu cầu khi thực sự xuất hiện. Tự động lưu sau khi sửa.">
+    <AcuPanel v-if="settingsDraft" title="Prompt giả Role" description="Chỉ các đoạn prompt đang bật mới có hiệu lực, sửa xong tự lưu.">
       <div class="acu-v2-continuation-page__actions acu-v2-continuation-page__actions--start">
         <AcuButton @click="exportPrompts">Xuất JSON prompt</AcuButton>
         <AcuButton @click="promptImportInput?.click()">Nhập JSON prompt</AcuButton>
@@ -618,7 +618,7 @@ async function acceptOutlineDraft(): Promise<void> {
 async function confirmFirstSendRpmWarning(): Promise<boolean> {
   return dialog.confirm({
     title: 'Vui lòng xác nhận trước khi bắt đầu viết tiếp thông minh',
-    message: 'Mỗi yêu cầu của chức năng này tốn không nhiều Token, nhưng Agent sẽ liên tục phát ra rất nhiều yêu cầu, cần API hỗ trợ RPM (số yêu cầu mỗi phút) rất cao.',
+    message: 'Chức năng này mỗi lần tốn ít Token, nhưng sẽ gửi liên tục nhiều yêu cầu, cần API có giới hạn yêu cầu mỗi phút cao.',
     dangerMessage: 'Cấm dùng bất kỳ trạm công ích nào, trừ khi nó nói rõ cho phép coding (mô hình yêu cầu của chức năng này tương tự coding). Dùng sai quy định có thể khiến tài khoản bị khóa.',
     confirmLabel: 'Tôi đã hiểu, bắt đầu',
     cancelLabel: 'Hủy',

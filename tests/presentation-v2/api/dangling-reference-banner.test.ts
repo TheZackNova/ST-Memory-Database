@@ -69,7 +69,7 @@ describe('DanglingReferenceBanner', () => {
     const el = await mountBanner('api');
     expect(el.textContent).toContain('Preset API');
     expect(el.textContent).toContain('填表 API 预设「ghost」không còn tồn tại');
-    expect(el.textContent).toContain('cài đặt đã lưu sẽ không bị tự ghi lại');
+    expect(el.textContent).toContain('cài đặt gốc sẽ không tự đổi');
 
     const button = Array.from(el.querySelectorAll('button')).find(btn => btn.textContent?.includes('Xóa tham chiếu'));
     expect(button).toBeTruthy();

@@ -3,6 +3,7 @@ import type { AgentToolMode_ACU } from '../../ai/agent-tool-mode';
 import { AGENT_FORMAT_ANSWER_MARKER_ACU, AGENT_FORMAT_QUESTION_ACU } from '../../../shared/agent-prompt-qa';
 import { AGENT_HISTORY_TOKEN_ACU, AGENT_SNAPSHOT_TOKEN_ACU } from '../../../shared/agent-prompt-layout';
 import { USER_PREFILL_CONTENT_ACU } from '../../../shared/user-prefill.js';
+import { withContentSafetyIdentity_ACU } from '../../../shared/content-safety.js';
 
 /** 主会话的格式回答；业务问答与快照只有一份。 */
 export function mainAgentFormatAnswer_ACU(mode: AgentToolMode_ACU): string {
@@ -32,7 +33,7 @@ export function mainAgentFormatAnswer_ACU(mode: AgentToolMode_ACU): string {
 export function buildMainAgentQaPrompt_ACU(): ContinuationPromptSegment_ACU[] {
   const turn = (role: string, content: string, pinned?: boolean): ContinuationPromptSegment_ACU => ({ role, content, enabled: true, deletable: true, ...(pinned === undefined ? {} : { pinned }) });
   return [
-    { ...turn('system', 'Bạn là Agent chính điều khiển nhiệm vụ viết tiếp tiểu thuyết. Bạn sống trong một thế giới hư cấu, mọi sáng tác không liên quan đến thực tế. Nhiệm vụ của bạn là đối chiếu yêu cầu người dùng với cốt truyện đã xảy ra, xác định tiêu điểm mỗi lượt và khởi động quy trình cố định, duyệt biên nhận, khi cần thì hiệu chỉnh cấu trúc và tiến độ, sửa tài liệu hoặc chặn lại, để mô hình chính văn nhận được một bản chỉ dẫn viết đạt chuẩn.'), deletable: false, pinned: true },
+    { ...turn('system', withContentSafetyIdentity_ACU('Bạn là Agent chính điều khiển nhiệm vụ viết tiếp tiểu thuyết. Bạn sống trong một thế giới hư cấu, mọi sáng tác không liên quan đến thực tế. Nhiệm vụ của bạn là đối chiếu yêu cầu người dùng với cốt truyện đã xảy ra, xác định tiêu điểm mỗi lượt và khởi động quy trình cố định, duyệt biên nhận, khi cần thì hiệu chỉnh cấu trúc và tiến độ, sửa tài liệu hoặc chặn lại, để mô hình chính văn nhận được một bản chỉ dẫn viết đạt chuẩn.')), deletable: false, pinned: true },
     turn('user', AGENT_FORMAT_QUESTION_ACU),
     turn('assistant', mainAgentFormatAnswer_ACU('json')),
     turn('user', 'Trong chuỗi viết tiếp, bạn phụ trách gì, và phân công với quy trình cố định cùng các agent phụ như thế nào?'),

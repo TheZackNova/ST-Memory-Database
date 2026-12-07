@@ -12,8 +12,6 @@ import {
 } from "../../shared/defaults";
 import {
   DEFAULT_CHAR_CARD_PROMPT_ACU,
-  DEFAULT_CHAR_CARD_PROMPT_STRICT_JSON_ACU,
-  DEFAULT_CHAR_CARD_PROMPT_SQL_STRICT_JSON_ACU,
 } from "../../shared/defaults-json.js";
 import {
   normalizeExcludeRules_ACU,
@@ -62,13 +60,13 @@ export type NumberSettingKey =
   | "skipUpdateFloors"
   | "retainRecentLayers"
   | "autoUpdateTokenThreshold"
+  | "tableFillMinResponseLength"
   | "tableMaxRetries";
 
 export interface FormFillSettingsState {
   numberFields: ComputedRef<FormFillNumberField[]>;
   tableApiPreset: Ref<string>;
   tableEditLastPairOnly: Ref<boolean>;
-  strictJsonTableFillEnabled: Ref<boolean>;
   tableFillNativeToolEnabled: Ref<boolean>;
   discardUnauthorizedTableEditsEnabled: Ref<boolean>;
   extractRules: Ref<FormFillRulePair[]>;
@@ -84,7 +82,6 @@ export interface FormFillSettingsState {
     patch: Partial<Record<NumberSettingKey, number | string>>,
   ) => void;
   setTableEditLastPairOnly: (value: boolean) => void;
-  setStrictJsonTableFillEnabled: (value: boolean) => void;
   setTableFillNativeToolEnabled: (value: boolean) => void;
   setDiscardUnauthorizedTableEditsEnabled: (value: boolean) => void;
   setExtractRules: (rules: FormFillRulePair[]) => void;
@@ -114,7 +111,7 @@ const NUMBER_FIELD_META: Array<Omit<FormFillNumberField, "value">> = [
     label: "Tần suất tự động điền bảng",
     min: 1,
     step: 1,
-    hint: "Cứ mỗi N tầng phản hồi AI thì cập nhật một lần.",
+    hint: "Cứ mỗi N tầng phản hồi AI thì tự cập nhật một lần.",
   },
   {
     key: "updateBatchSize",
@@ -128,7 +125,7 @@ const NUMBER_FIELD_META: Array<Omit<FormFillNumberField, "value">> = [
     label: "Số luồng đồng thời tối đa",
     min: 1,
     step: 1,
-    hint: "Số nhóm bảng xử lý đồng thời, mặc định là 1.",
+    hint: "Số nhóm bảng xử lý đồng thời, mặc định 1.",
   },
   {
     key: "skipUpdateFloors",
@@ -142,21 +139,28 @@ const NUMBER_FIELD_META: Array<Omit<FormFillNumberField, "value">> = [
     label: "Số tầng dữ liệu giữ lại",
     min: 0,
     step: 1,
-    hint: "Dọn dữ liệu vượt phạm vi giữ lại, ảnh hưởng dung lượng tệp và việc truy ngược tầng, không ảnh hưởng lịch sử trò chuyện và hiển thị dữ liệu.",
+    hint: "Tự dọn dữ liệu cũ vượt số tầng giữ lại, không ảnh hưởng nội dung trò chuyện và bảng đang hiển thị.",
   },
   {
     key: "autoUpdateTokenThreshold",
-    label: "Độ dài tối thiểu của phản hồi AI",
+    label: "Độ dài tối thiểu của phản hồi cốt truyện",
     min: 0,
     step: 1,
-    hint: "Thấp hơn giá trị này sẽ bỏ qua tự động điền bảng.",
+    hint: "Khi số ký tự (không phải Token, tính cả thẻ và khoảng trắng) của phản hồi cốt truyện cuối cùng thấp hơn giá trị này thì bỏ qua điền bảng tự động.",
+  },
+  {
+    key: "tableFillMinResponseLength",
+    label: "Độ dài tối thiểu của đầu ra điền bảng",
+    min: 0,
+    step: 1,
+    hint: "Khi tổng số ký tự (không phải Token) AI điền bảng xuất ra thấp hơn giá trị này thì coi là thất bại và thử lại, điền bảng thủ công cũng áp dụng; điền 0 để tắt, chế độ gọi công cụ không bị giới hạn này.",
   },
   {
     key: "tableMaxRetries",
     label: "Số lần thử lại tối đa khi điền bảng",
     min: 1,
     step: 1,
-    hint: "Giới hạn số lần thử lại khi thất bại.",
+    hint: "Số lần thử lại tối đa khi thất bại.",
   },
 ];
 
@@ -168,6 +172,7 @@ const FALLBACKS: Record<NumberSettingKey, number> = {
   skipUpdateFloors: 0,
   retainRecentLayers: 100,
   autoUpdateTokenThreshold: DEFAULT_AUTO_UPDATE_TOKEN_THRESHOLD_ACU,
+  tableFillMinResponseLength: 0,
   tableMaxRetries: 3,
 };
 
@@ -283,13 +288,6 @@ function preparePromptForSave(
 }
 
 function currentDefaultPromptSegments(): FormFillPromptSegment[] {
-  if (settings_ACU.strictJsonTableFillEnabled === true) {
-    const defaults =
-      getCurrentStorageMode() === "sqlite"
-        ? DEFAULT_CHAR_CARD_PROMPT_SQL_STRICT_JSON_ACU
-        : DEFAULT_CHAR_CARD_PROMPT_STRICT_JSON_ACU;
-    return normalizePromptSegments(defaults);
-  }
   // 正文/工具两套默认主段按填表工具开关对齐，否则关着工具时编辑器会显示要求调用工具的默认提示词。
   return normalizePromptSegments(buildTableFillDefaultPromptSegments_ACU(
     getCurrentStorageMode() === "sqlite",
@@ -297,18 +295,8 @@ function currentDefaultPromptSegments(): FormFillPromptSegment[] {
   ));
 }
 
-function currentPromptSettingKey(): "charCardPrompt" | "strictJsonCharCardPrompt" | "strictJsonSqlCharCardPrompt" {
-  if (settings_ACU.strictJsonTableFillEnabled === true) {
-    return getCurrentStorageMode() === "sqlite"
-      ? "strictJsonSqlCharCardPrompt"
-      : "strictJsonCharCardPrompt";
-  }
-  return "charCardPrompt";
-}
-
 function currentPromptSource(): unknown {
-  const key = currentPromptSettingKey();
-  const value = settings_ACU[key];
+  const value = settings_ACU.charCardPrompt;
   return Array.isArray(value) && value.length > 0 ? value : currentDefaultPromptSegments();
 }
 
@@ -322,9 +310,6 @@ export function useFormFillSettings(): FormFillSettingsState {
   const tableApiPreset = ref(String(settings_ACU.tableApiPreset || ""));
   const tableEditLastPairOnly = ref(
     settings_ACU.tableEditLastPairOnly !== false,
-  );
-  const strictJsonTableFillEnabled = ref(
-    settings_ACU.strictJsonTableFillEnabled === true,
   );
   const tableFillNativeToolEnabled = ref(
     settings_ACU.tableFillNativeToolEnabled === true,
@@ -361,7 +346,6 @@ export function useFormFillSettings(): FormFillSettingsState {
     values.value = nextValues;
     tableApiPreset.value = String(settings_ACU.tableApiPreset || "");
     tableEditLastPairOnly.value = settings_ACU.tableEditLastPairOnly !== false;
-    strictJsonTableFillEnabled.value = settings_ACU.strictJsonTableFillEnabled === true;
     tableFillNativeToolEnabled.value = settings_ACU.tableFillNativeToolEnabled === true;
     discardUnauthorizedTableEditsEnabled.value = settings_ACU.discardUnauthorizedTableEditsEnabled !== false;
     extractRules.value = normalizeRules(
@@ -378,10 +362,15 @@ export function useFormFillSettings(): FormFillSettingsState {
     promptDirty.value = false;
   }
 
+  function failSettingsWrite(text: string): void {
+    message.value = { kind: "error", text, scope: "settings" };
+    toast.error(text, { muteable: false });
+  }
+
   function setTableApiPreset(value: string): void {
     const result = setFeatureApiPreset_ACU("table", String(value || ""));
     if (!result.ok) {
-      message.value = { kind: "error", text: result.message || "Cập nhật preset API thất bại.", scope: "settings" };
+      failSettingsWrite(result.message || "Cập nhật preset API thất bại.");
       return;
     }
     tableApiPreset.value = String(value || "");
@@ -392,7 +381,7 @@ export function useFormFillSettings(): FormFillSettingsState {
     const normalized = normalizeNumber(key, rawValue);
     const result = setUpdateNumberFields_ACU({ [key]: normalized });
     if (!result.ok) {
-      message.value = { kind: "error", text: result.message || "Lưu cài đặt thất bại.", scope: "settings" };
+      failSettingsWrite(result.message || "Lưu cài đặt thất bại.");
       return;
     }
     values.value = { ...values.value, [key]: normalized };
@@ -411,7 +400,7 @@ export function useFormFillSettings(): FormFillSettingsState {
     }
     const result = setUpdateNumberFields_ACU(normalizedPatch);
     if (!result.ok) {
-      message.value = { kind: "error", text: result.message || "Lưu cài đặt thất bại.", scope: "settings" };
+      failSettingsWrite(result.message || "Lưu cài đặt thất bại.");
       return;
     }
     values.value = nextValues;
@@ -420,39 +409,54 @@ export function useFormFillSettings(): FormFillSettingsState {
 
 
   function setTableEditLastPairOnly(value: boolean): void {
-    tableEditLastPairOnly.value = !!value;
-    settings_ACU.tableEditLastPairOnly = tableEditLastPairOnly.value;
-    saveSettings_ACU();
+    const previous = tableEditLastPairOnly.value;
+    const next = !!value;
+    tableEditLastPairOnly.value = next;
+    settings_ACU.tableEditLastPairOnly = next;
+    const saveResult = saveSettings_ACU();
+    if (saveResult && saveResult.saved === false) {
+      tableEditLastPairOnly.value = previous;
+      settings_ACU.tableEditLastPairOnly = previous;
+      failSettingsWrite(saveResult.error || saveResult.warning || "Lưu cài đặt thất bại.");
+      return;
+    }
     message.value = null;
   }
 
   function setTableFillNativeToolEnabled(value: boolean): void {
     // 先按切换前的默认判定是否仍是默认提示词，再改开关，否则比对基准已变。
+    const previous = tableFillNativeToolEnabled.value;
     const wasDefault = promptTemplateMode.value === "default";
-    tableFillNativeToolEnabled.value = !!value;
-    settings_ACU.tableFillNativeToolEnabled = tableFillNativeToolEnabled.value;
+    const next = !!value;
+    tableFillNativeToolEnabled.value = next;
+    settings_ACU.tableFillNativeToolEnabled = next;
+    const saveResult = saveSettings_ACU();
+    if (saveResult && saveResult.saved === false) {
+      tableFillNativeToolEnabled.value = previous;
+      settings_ACU.tableFillNativeToolEnabled = previous;
+      failSettingsWrite(saveResult.error || saveResult.warning || "Lưu cài đặt thất bại.");
+      return;
+    }
     // 仍用默认提示词时跟随切换到对应的默认主段；用户改写过的提示词原样保留。
     if (wasDefault) {
       promptSegments.value = currentDefaultPromptSegments();
       promptDirty.value = false;
     }
-    saveSettings_ACU();
-    message.value = null;
-  }
-
-  function setStrictJsonTableFillEnabled(value: boolean): void {
-    strictJsonTableFillEnabled.value = !!value;
-    settings_ACU.strictJsonTableFillEnabled = strictJsonTableFillEnabled.value;
-    promptSegments.value = normalizePromptSegments(currentPromptSource());
-    promptDirty.value = false;
-    saveSettings_ACU();
     message.value = null;
   }
 
   function setDiscardUnauthorizedTableEditsEnabled(value: boolean): void {
-    discardUnauthorizedTableEditsEnabled.value = !!value;
-    settings_ACU.discardUnauthorizedTableEditsEnabled = discardUnauthorizedTableEditsEnabled.value;
-    saveSettings_ACU();
+    const previous = discardUnauthorizedTableEditsEnabled.value;
+    const next = !!value;
+    discardUnauthorizedTableEditsEnabled.value = next;
+    settings_ACU.discardUnauthorizedTableEditsEnabled = next;
+    const saveResult = saveSettings_ACU();
+    if (saveResult && saveResult.saved === false) {
+      discardUnauthorizedTableEditsEnabled.value = previous;
+      settings_ACU.discardUnauthorizedTableEditsEnabled = previous;
+      failSettingsWrite(saveResult.error || saveResult.warning || "Lưu cài đặt thất bại.");
+      return;
+    }
     message.value = null;
   }
 
@@ -463,7 +467,7 @@ export function useFormFillSettings(): FormFillSettingsState {
       normalizeRules(extractRules.value, "", "extract"),
     );
     if (!result.ok) {
-      message.value = { kind: "error", text: result.message || "Lưu quy tắc thất bại.", scope: "settings" };
+      failSettingsWrite(result.message || "Lưu quy tắc thất bại.");
       return;
     }
     message.value = null;
@@ -476,7 +480,7 @@ export function useFormFillSettings(): FormFillSettingsState {
       normalizeRules(excludeRules.value, "", "exclude"),
     );
     if (!result.ok) {
-      message.value = { kind: "error", text: result.message || "Lưu quy tắc thất bại.", scope: "settings" };
+      failSettingsWrite(result.message || "Lưu quy tắc thất bại.");
       return;
     }
     message.value = null;
@@ -547,23 +551,7 @@ export function useFormFillSettings(): FormFillSettingsState {
 
   function savePrompt(): void {
     const prepared = preparePromptForSave(promptSegments.value);
-    const key = currentPromptSettingKey();
-    let result: ReturnType<typeof setCharCardPrompt_ACU>;
-    if (key === "charCardPrompt") {
-      result = setCharCardPrompt_ACU(clone(prepared));
-    } else {
-      // strictJson 提示词：写入对应字段，保存失败回滚。
-      const field = key;
-      const snapshot = settings_ACU[field];
-      settings_ACU[field] = clone(prepared);
-      const saveResult = saveSettings_ACU();
-      if (!saveResult.saved) {
-        settings_ACU[field] = snapshot;
-        message.value = { kind: "error", text: saveResult.warning || saveResult.error || "Lưu prompt thất bại.", scope: "prompt" };
-        return;
-      }
-      result = { ok: true, code: "ok", changed: true, saveResult };
-    }
+    const result = setCharCardPrompt_ACU(clone(prepared));
     if (!result.ok) {
       message.value = { kind: "error", text: result.message || "Lưu prompt thất bại.", scope: "prompt" };
       return;
@@ -634,7 +622,6 @@ export function useFormFillSettings(): FormFillSettingsState {
     numberFields,
     tableApiPreset,
     tableEditLastPairOnly,
-    strictJsonTableFillEnabled,
     tableFillNativeToolEnabled,
     discardUnauthorizedTableEditsEnabled,
     extractRules,
@@ -648,7 +635,6 @@ export function useFormFillSettings(): FormFillSettingsState {
     setNumber,
     setNumbers,
     setTableEditLastPairOnly,
-    setStrictJsonTableFillEnabled,
     setTableFillNativeToolEnabled,
     setDiscardUnauthorizedTableEditsEnabled,
     setExtractRules,

@@ -26,23 +26,48 @@ const defaultDependencies_ACU: ContinuationApiPresetDependencies_ACU = {
   resolvePreset: resolveApiConfigByPreset_ACU,
 };
 
-function failPreset_ACU(phase: ContinuationErrorPhase_ACU, reason: 'empty' | 'missing'): never {
+function failPreset_ACU(
+  phase: ContinuationErrorPhase_ACU,
+  reason: 'empty' | 'missing',
+  context: { role?: string; presetName?: string } = {},
+): never {
+  const rolePrefix = context.role ? `Vai trò「${context.role}」: ` : '';
+  const presetLabel = context.presetName ? `「${context.presetName}」` : '';
   throw new ContinuationValidationError_ACU(createContinuationError_ACU(
     'CONTINUATION_API_PRESET_MISSING',
     phase,
-    reason === 'empty' ? 'Preset API cố định của viết tiếp thông minh không được để trống' : 'Preset API của viết tiếp thông minh không tồn tại hoặc đã hết hiệu lực',
+    reason === 'empty'
+      ? `${rolePrefix}preset API cố định của Viết tiếp thông minh không được để trống`
+      : `${rolePrefix}preset API Viết tiếp thông minh ${presetLabel} không tồn tại hoặc đã mất hiệu lực`,
     false,
-    { reason },
+    {
+      reason,
+      ...(context.role ? { role: context.role } : {}),
+      ...(context.presetName ? { presetName: context.presetName } : {}),
+    },
   ));
 }
 
-export function resolveContinuationApiPreset_ACU(settings: Pick<ContinuationSettings_ACU, 'apiPresetMode' | 'fixedApiPresetName'>, phase: ContinuationErrorPhase_ACU, dependencies: ContinuationApiPresetDependencies_ACU = defaultDependencies_ACU): ContinuationResolvedApiPreset_ACU {
+export function resolveContinuationApiPreset_ACU(
+  settings: Pick<ContinuationSettings_ACU, 'apiPresetMode' | 'fixedApiPresetName'>,
+  phase: ContinuationErrorPhase_ACU,
+  dependencies: ContinuationApiPresetDependencies_ACU = defaultDependencies_ACU,
+  role?: string,
+): ContinuationResolvedApiPreset_ACU {
   if (settings.apiPresetMode === 'fixed') {
     const presetName = settings.fixedApiPresetName.trim();
-    if (!presetName) failPreset_ACU(phase, 'empty');
-    const resolved = dependencies.resolvePreset(presetName);
-    if (!resolved.resolved) failPreset_ACU(phase, 'missing');
-    return { presetName, source: 'fixed', reason: 'fixed_preset', apiMode: resolved.apiMode, apiConfig: resolved.apiConfig, tavernProfile: resolved.tavernProfile };
+    if (!presetName) failPreset_ACU(phase, 'empty', { role });
+    // 固定的是预设身份，不是旧配置对象；同名预设保存后，后续请求必须跟随更新。
+    const readPreset = (): ApiPresetResolution_ACU => {
+      const resolved = dependencies.resolvePreset(presetName);
+      if (!resolved.resolved) failPreset_ACU(phase, 'missing', { role, presetName });
+      return resolved;
+    };
+    const resolved = readPreset();
+    return withLiveCurrentChannel_ACU(
+      { presetName, source: 'fixed', reason: 'fixed_preset', apiMode: resolved.apiMode, apiConfig: resolved.apiConfig, tavernProfile: resolved.tavernProfile },
+      readPreset,
+    );
   }
   if (settings.apiPresetMode !== 'current') {
     throw new ContinuationValidationError_ACU(createContinuationError_ACU('CONTINUATION_CONFIG_MISSING', phase, 'Chế độ preset API của viết tiếp thông minh không hợp lệ', false));
@@ -83,6 +108,6 @@ export function effectiveAgentApiPresetMode_ACU(settings: AgentApiPresetSettings
  */
 export function resolveContinuationAgentApiPreset_ACU(settings: AgentApiPresetSettings_ACU, role: ContinuationAgentApiPresetRole_ACU, phase: ContinuationErrorPhase_ACU, dependencies: ContinuationApiPresetDependencies_ACU = defaultDependencies_ACU): ContinuationResolvedApiPreset_ACU {
   const choice = settings.agentApiPresets?.[role];
-  if (!choice || choice.mode === 'inherit') return resolveContinuationApiPreset_ACU(settings, phase, dependencies);
-  return resolveContinuationApiPreset_ACU({ apiPresetMode: choice.mode, fixedApiPresetName: choice.presetName }, phase, dependencies);
+  if (!choice || choice.mode === 'inherit') return resolveContinuationApiPreset_ACU(settings, phase, dependencies, role);
+  return resolveContinuationApiPreset_ACU({ apiPresetMode: choice.mode, fixedApiPresetName: choice.presetName }, phase, dependencies, role);
 }

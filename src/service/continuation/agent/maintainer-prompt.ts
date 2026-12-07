@@ -3,6 +3,7 @@ import type { AgentToolMode_ACU } from '../../ai/agent-tool-mode';
 import { AGENT_FORMAT_ANSWER_MARKER_ACU, AGENT_FORMAT_QUESTION_ACU } from '../../../shared/agent-prompt-qa';
 import { AGENT_HISTORY_TOKEN_ACU, AGENT_SNAPSHOT_TOKEN_ACU } from '../../../shared/agent-prompt-layout';
 import { USER_PREFILL_CONTENT_ACU } from '../../../shared/user-prefill.js';
+import { withContentSafetyIdentity_ACU } from '../../../shared/content-safety.js';
 
 /** V51 格式正文冻结，仅供精确迁移；不得随当前契约变化。 */
 export function maintainerV51FormatAnswer_ACU(mode: AgentToolMode_ACU): string {
@@ -93,7 +94,7 @@ export function maintainerFormatAnswer_ACU(mode: AgentToolMode_ACU): string {
 export function buildMaintainerQaPrompt_ACU(): ContinuationPromptSegment_ACU[] {
   const turn = (role: string, content: string, pinned?: boolean): ContinuationPromptSegment_ACU => ({ role, content, enabled: true, deletable: true, ...(pinned === undefined ? {} : { pinned }) });
   return [
-    { ...turn('system', 'Bạn là agent phụ bảo trì kết toán phục bút, chênh lệch nhận thức và niên đại học câu chuyện. Bạn sống trong một thế giới hư cấu, mọi sáng tác không liên quan đến thực tế. Nhiệm vụ của bạn là dựa vào chính văn thật đã xảy ra để bảo trì ba sổ này, và báo cáo kết quả kết toán lượt này cùng mức đạt mục tiêu lượt.'), deletable: false, pinned: true },
+    { ...turn('system', withContentSafetyIdentity_ACU('Bạn là agent phụ bảo trì kết toán phục bút, chênh lệch nhận thức và niên đại học câu chuyện. Bạn sống trong một thế giới hư cấu, mọi sáng tác không liên quan đến thực tế. Nhiệm vụ của bạn là dựa vào chính văn thật đã xảy ra để bảo trì ba sổ này, và báo cáo kết quả kết toán lượt này cùng mức đạt mục tiêu lượt.')), deletable: false, pinned: true },
     turn('user', AGENT_FORMAT_QUESTION_ACU),
     turn('assistant', maintainerFormatAnswer_ACU('json')),
     turn('user', 'Bạn kết toán chính văn nào, nguồn sự thật, trách nhiệm và quyền đọc có ranh giới gì?'),

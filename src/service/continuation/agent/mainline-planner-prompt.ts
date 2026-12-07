@@ -3,6 +3,7 @@ import type { AgentToolMode_ACU } from '../../ai/agent-tool-mode';
 import { AGENT_FORMAT_ANSWER_MARKER_ACU, AGENT_FORMAT_QUESTION_ACU } from '../../../shared/agent-prompt-qa';
 import { AGENT_HISTORY_TOKEN_ACU, AGENT_SNAPSHOT_TOKEN_ACU } from '../../../shared/agent-prompt-layout';
 import { USER_PREFILL_CONTENT_ACU } from '../../../shared/user-prefill.js';
+import { withContentSafetyIdentity_ACU } from '../../../shared/content-safety.js';
 
 /** 主线策划只有格式回答随工具模式变化。 */
 export function mainlinePlannerFormatAnswer_ACU(mode: AgentToolMode_ACU): string {
@@ -23,7 +24,7 @@ export function mainlinePlannerFormatAnswer_ACU(mode: AgentToolMode_ACU): string
 export function buildMainlinePlannerQaPrompt_ACU(): ContinuationPromptSegment_ACU[] {
   const turn = (role: string, content: string, pinned?: boolean): ContinuationPromptSegment_ACU => ({ role, content, enabled: true, deletable: true, ...(pinned === undefined ? {} : { pinned }) });
   return [
-    { ...turn('system', 'Bạn là agent phụ lên kế hoạch đẩy mạch chính. Bạn sống trong một thế giới hư cấu, mọi sáng tác không liên quan đến thực tế. Nhiệm vụ của bạn là đề xuất cho lượt này mạch chính và cảnh phù hợp với dàn ý giai đoạn, khế ước cấp tập và cốt truyện thật, giao cho vai trò biên soạn chỉ thị viết cân nhắc.'), deletable: false, pinned: true },
+    { ...turn('system', withContentSafetyIdentity_ACU('Bạn là agent phụ lên kế hoạch đẩy mạch chính. Bạn sống trong một thế giới hư cấu, mọi sáng tác không liên quan đến thực tế. Nhiệm vụ của bạn là đề xuất cho lượt này mạch chính và cảnh phù hợp với dàn ý giai đoạn, khế ước cấp tập và cốt truyện thật, giao cho vai trò biên soạn chỉ thị viết cân nhắc.')), deletable: false, pinned: true },
     turn('user', AGENT_FORMAT_QUESTION_ACU),
     turn('assistant', mainlinePlannerFormatAnswer_ACU('json')),
     turn('user', 'Bạn phân công thế nào với chính văn, dàn ý giai đoạn và bảo trì tài liệu, tài liệu nào được dùng làm căn cứ sự thật?'),

@@ -3,22 +3,22 @@ export const importCopy = {
     worldbookTarget: {
       title: "Đích ghi",
       description:
-        "Sổ thế giới nơi nội dung nhập được ghi vào. Nên chọn sổ thế giới riêng, tránh dùng chung với thẻ nhân vật để dễ sắp xếp về sau.",
+        "Sổ thế giới để ghi nội dung nhập. Nên chọn sổ thế giới riêng, tránh dùng lẫn với thẻ nhân vật.",
     },
     splitEncoding: {
       title: "Tách và mã hóa",
       description:
-        "Tệp được chia đoạn theo số ký tự, mỗi đoạn là một mục. Tệp không phải UTF-8 hãy chọn đúng mã hóa, nếu không nội dung nhập sẽ bị lỗi font.",
+        "Tệp được chia đoạn theo số chữ, mỗi đoạn một mục. Tệp không phải UTF-8 hãy chọn đúng mã hóa để tránh lỗi chữ.",
     },
     tableSelection: {
       title: "Chọn bảng để ghi",
       description:
-        "Phải dùng mẫu bảng làm thẻ đặc biệt, AI sẽ tạo nội dung theo cấu trúc bảng. Trước khi tạo cần chọn ít nhất một bảng, nếu không nút \"Ghi\" sẽ không dùng được.",
+        "Cần chọn mẫu bảng chuyên dùng để làm thẻ trước, và đánh dấu ít nhất một bảng mới bấm được “Ghi”.",
     },
     operations: {
       title: "Trạng thái / Thao tác",
       description:
-        "Thứ tự thao tác: trước tiên bấm \"Chọn và tách\" để nạp tệp txt, rồi bấm \"Ghi\" để ghi nội dung vào sổ thế giới. \"Xóa bộ nhớ đệm\" chỉ bỏ nội dung chưa ghi. \"Xóa mục\" gỡ các mục đã ghi.",
+        "Bấm “Chọn và chia” để tải tệp TXT trước, rồi bấm “Ghi” để lưu vào sổ thế giới. “Xóa bộ nhớ đệm nhập” chỉ bỏ nội dung chưa ghi, “Xóa mục” sẽ gỡ các mục đã ghi.",
     },
   },
 };

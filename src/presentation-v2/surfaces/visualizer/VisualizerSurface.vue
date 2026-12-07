@@ -115,7 +115,7 @@
         <AcuPanel
           v-else-if="visualizer.loadError"
           title="Không thể tải CSDL"
-          description="Trình chỉnh sửa CSDL cần đọc dữ liệu bảng của cuộc trò chuyện hiện tại hoặc dưới nhãn cô lập trước. Hãy hoàn tất khởi tạo hoặc điền bảng một lần; nếu vừa chuyển cuộc trò chuyện, có thể mở lại UI mới rồi thử lại."
+          description="Trình chỉnh sửa cần đọc dữ liệu bảng của cuộc trò chuyện hiện tại trước. Hãy khởi tạo hoặc điền bảng một lần; vừa đổi cuộc trò chuyện thì mở lại giao diện rồi thử."
         >
           <p class="acu-visualizer-surface__empty">
             {{ visualizer.loadError }}

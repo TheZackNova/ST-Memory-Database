@@ -2,7 +2,7 @@
  * tests/presentation/triggers/settings-ui-connect-materialization.test.ts
  * handleContentOptimizationEvent_ACU 有界物化等待集成测试
  *
- * 核心回归场景（计划 T3.1）：GENERATION_ENDED 捕获时 chat 尾部是用户楼层，
+ * 核心回归场景（计划 T3.1）：MESSAGE_RECEIVED 捕获时 chat 尾部是用户楼层，
  * 防抖回调执行后 AI 楼层才追加进 chat → 必须解析到 AI 并进入 update_only，
  * 而不是旧代码的 last_message_not_ai skip。
  */
@@ -28,7 +28,9 @@ const m = vi.hoisted(() => {
   };
 });
 
-vi.mock('../../../src/service/runtime/state-manager', () => ({
+vi.mock('../../../src/service/runtime/state-manager', () => {
+  const gate = { lastGeneration: null, generationSeq: 0, activeGenerations: [] as any[] };
+  return {
   NEW_MESSAGE_DEBOUNCE_DELAY_ACU: 500,
   AI_MATERIALIZATION_MAX_RETRIES_ACU: 3,
   AI_MATERIALIZATION_RETRY_DELAY_MS_ACU: 100,
@@ -46,13 +48,19 @@ vi.mock('../../../src/service/runtime/state-manager', () => ({
   _set_currentChatFileIdentifier_AC: vi.fn(),
   _set_currentJsonTableData_ACU: vi.fn(),
   _set_independentTableStates_ACU: vi.fn(),
-  _set_isProcessing_Plot_ACU: vi.fn(),
+  acquirePlotProcessing_ACU: vi.fn(() => null),
+  releasePlotProcessing_ACU: vi.fn(),
   _set_isAutoUpdatingCard_ACU: vi.fn(),
   _set_wasStoppedByUser_ACU: vi.fn(),
   _set_contentOptimizationDebounceTimer_ACU: vi.fn(),
   _set_manualExtraHint_ACU: vi.fn(),
-  generationGate_ACU: { lastGeneration: null },
-}));
+  generationGate_ACU: gate,
+  isQuietLikeGeneration_ACU: (type: string, params: any) => type === 'quiet'
+    || Boolean(params?.quiet_prompt?.trim()),
+  hasActiveContentGeneration_ACU: () => gate.activeGenerations.some(context => !context.dryRun
+    && context.type !== 'quiet' && !context.params?.quiet_prompt?.trim() && !context.params?.automatic_trigger),
+  };
+});
 
 vi.mock('../../../src/service/chat/chat-service', () => ({
   getChatArray_ACU: () => m.getChat(),
@@ -129,6 +137,8 @@ beforeEach(async () => {
   vi.useFakeTimers();
   const stateManager = await import('../../../src/service/runtime/state-manager');
   (stateManager as any).currentChatFileIdentifier_ACU = 'chat-a';
+  stateManager.generationGate_ACU.activeGenerations = [];
+  stateManager.generationGate_ACU.generationSeq = 0;
   m.autoFillTimer = null;
   m.setAutoFillTimer.mockImplementation((timer) => { m.autoFillTimer = timer; });
   m.setChat([user, user]);
@@ -147,6 +157,126 @@ afterEach(() => {
 });
 
 describe('handleContentOptimizationEvent_ACU 有界物化等待', () => {
+  it.each(['防抖', '物化等待'])('删楼使%s中的旧正文优化失效，不按移位后的下标优化', async stage => {
+    const { handleContentOptimizationEvent_ACU, cancelPendingContentOptimizationEvent_ACU } = await import('../../../src/presentation/triggers/settings-ui-sync/settings-ui-connect');
+    m.setChat([user, ai, { ...ai, mes: '后续正文' }]);
+    m.evaluateNewMessageAction.mockReturnValue({ action: 'optimize_parallel', lastMessageIndex: 1 });
+    m.resolveGeneratedAiMessageIndex.mockReturnValue(stage === '物化等待'
+      ? { kind: 'pending_materialization', candidates: [] }
+      : { kind: 'resolved', messageIndex: 1 });
+    await handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED', { ...baseIntent });
+    await vi.advanceTimersByTimeAsync(stage === '物化等待' ? 500 : 250);
+    m.setChat([user, { ...ai, mes: '移位后的正文' }]);
+    cancelPendingContentOptimizationEvent_ACU();
+    m.resolveGeneratedAiMessageIndex.mockReturnValue({ kind: 'resolved', messageIndex: 1 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(m.executeContentOptimization).not.toHaveBeenCalled();
+    expect(m.evaluateNewMessageAction).not.toHaveBeenCalled();
+    await handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED', { ...baseIntent });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(m.executeContentOptimization).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
+
+  it('正文交付后即使生成上下文残留，也按明确消息下标优化', async () => {
+    const { handleContentOptimizationEvent_ACU } = await import('../../../src/presentation/triggers/settings-ui-sync/settings-ui-connect');
+    const { generationGate_ACU } = await import('../../../src/service/runtime/state-manager');
+    generationGate_ACU.activeGenerations = [{ seq: 1, type: 'regenerate', params: {}, dryRun: false, at: Date.now() }];
+    m.setChat([user, ai]);
+    const intent = { ...baseIntent, eventMessageIdKind: 'index' as const };
+    m.resolveGeneratedAiMessageIndex.mockReturnValue({ kind: 'resolved', messageIndex: 1 });
+    m.evaluateNewMessageAction.mockReturnValue({ action: 'optimize_parallel', lastMessageIndex: 1 });
+
+    await handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED', intent);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(m.evaluateNewMessageAction).toHaveBeenCalledExactlyOnceWith([user, ai], false, true, false, {}, 1);
+    expect(m.executeContentOptimization).toHaveBeenCalledExactlyOnceWith(1);
+    expect(generationGate_ACU.activeGenerations).toHaveLength(1);
+    expect(m.logAutoFillSkip).not.toHaveBeenCalled();
+  });
+
+  it('重新生成取消上一轮防抖，旧任务不执行且不阻断新正文完成后的优化', async () => {
+    const { handleContentOptimizationEvent_ACU, cancelPendingContentOptimizationEvent_ACU } = await import('../../../src/presentation/triggers/settings-ui-sync/settings-ui-connect');
+    const { generationGate_ACU } = await import('../../../src/service/runtime/state-manager');
+    m.setChat([user, ai]);
+    m.resolveGeneratedAiMessageIndex.mockReturnValue({ kind: 'resolved', messageIndex: 1 });
+    m.evaluateNewMessageAction.mockReturnValue({ action: 'optimize_parallel', lastMessageIndex: 1 });
+    await handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED', { ...baseIntent });
+    await vi.advanceTimersByTimeAsync(250);
+
+    cancelPendingContentOptimizationEvent_ACU();
+    generationGate_ACU.activeGenerations = [{ seq: 1, type: 'regenerate', params: {}, dryRun: false, at: Date.now() }];
+    expect(m.autoFillTimer).toBeNull();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(m.resolveGeneratedAiMessageIndex).not.toHaveBeenCalled();
+    expect(m.executeContentOptimization).not.toHaveBeenCalled();
+
+    generationGate_ACU.activeGenerations = [];
+    await handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED', { ...baseIntent });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(m.executeContentOptimization).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
+  it('防抖回调执行前重新生成作废消息代次，不优化旧正文', async () => {
+    const { handleContentOptimizationEvent_ACU, cancelPendingContentOptimizationEvent_ACU } = await import('../../../src/presentation/triggers/settings-ui-sync/settings-ui-connect');
+    m.setChat([user, ai]);
+    m.evaluateNewMessageAction.mockReturnValue({ action: 'optimize_parallel', lastMessageIndex: 1 });
+    await handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED', { ...baseIntent });
+    cancelPendingContentOptimizationEvent_ACU();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(m.evaluateNewMessageAction).not.toHaveBeenCalled();
+    expect(m.executeContentOptimization).not.toHaveBeenCalled();
+  });
+
+  it('物化等待中的旧任务被取消后，即使新一轮已结束也不能恢复执行', async () => {
+    const { handleContentOptimizationEvent_ACU, cancelPendingContentOptimizationEvent_ACU } = await import('../../../src/presentation/triggers/settings-ui-sync/settings-ui-connect');
+    m.resolveGeneratedAiMessageIndex.mockReturnValue({ kind: 'pending_materialization', candidates: [] });
+    m.evaluateNewMessageAction.mockReturnValue({ action: 'optimize_parallel', lastMessageIndex: 2 });
+    await handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED', { ...baseIntent });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(m.resolveGeneratedAiMessageIndex).toHaveBeenCalledOnce();
+
+    cancelPendingContentOptimizationEvent_ACU();
+    m.setChat([user, user, ai]);
+    m.resolveGeneratedAiMessageIndex.mockReturnValue({ kind: 'resolved', messageIndex: 2 });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(m.resolveGeneratedAiMessageIndex).toHaveBeenCalledOnce();
+    expect(m.evaluateNewMessageAction).not.toHaveBeenCalled();
+    expect(m.executeContentOptimization).not.toHaveBeenCalled();
+    expect(m.logAutoFillSkip).toHaveBeenCalledWith('generation_changed', expect.objectContaining({ eventType: 'MESSAGE_RECEIVED' }));
+
+    await handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED', { ...baseIntent });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(m.executeContentOptimization).toHaveBeenCalledExactlyOnceWith(2);
+  });
+
+  it('物化重试前消息代次失效，不继续解析或优化', async () => {
+    const { handleContentOptimizationEvent_ACU, cancelPendingContentOptimizationEvent_ACU } = await import('../../../src/presentation/triggers/settings-ui-sync/settings-ui-connect');
+    m.resolveGeneratedAiMessageIndex.mockReturnValue({ kind: 'pending_materialization', candidates: [] });
+    await handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED', { ...baseIntent });
+    await vi.advanceTimersByTimeAsync(500);
+    cancelPendingContentOptimizationEvent_ACU();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(m.resolveGeneratedAiMessageIndex).toHaveBeenCalledOnce();
+    expect(m.evaluateNewMessageAction).not.toHaveBeenCalled();
+    expect(m.executeContentOptimization).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['quiet', {}, false], ['normal', { quiet_prompt: '后台提示' }, false],
+    ['normal', {}, true], ['normal', { automatic_trigger: true }, false],
+  ])('后台生成 %s/%j/dryRun=%s 不阻断已完成正文的优化', async (type, params, dryRun) => {
+    const { handleContentOptimizationEvent_ACU } = await import('../../../src/presentation/triggers/settings-ui-sync/settings-ui-connect');
+    const { generationGate_ACU } = await import('../../../src/service/runtime/state-manager');
+    generationGate_ACU.activeGenerations = [{ seq: 1, type, params, dryRun, at: Date.now() }];
+    m.setChat([user, ai]);
+    m.resolveGeneratedAiMessageIndex.mockReturnValue({ kind: 'resolved', messageIndex: 1 });
+    m.evaluateNewMessageAction.mockReturnValue({ action: 'optimize_parallel', lastMessageIndex: 1 });
+    await handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED', { ...baseIntent });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(m.executeContentOptimization).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
   it('捕获时用户锚点、防抖后追加 AI → 正文优化解析唯一候选', async () => {
     const { handleContentOptimizationEvent_ACU } = await import('../../../src/presentation/triggers/settings-ui-sync/settings-ui-connect');
 
@@ -156,7 +286,7 @@ describe('handleContentOptimizationEvent_ACU 有界物化等待', () => {
     m.resolveGeneratedAiMessageIndex.mockReturnValueOnce({ kind: 'resolved', messageIndex: 2 });
 
     // 触发防抖，执行回调时 chat 仍为 [user, user]，之后（重试间隙）追加 AI
-    const promise = handleContentOptimizationEvent_ACU('GENERATION_ENDED', { ...baseIntent });
+    const promise = handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED', { ...baseIntent });
 
     // 防抖 500ms
     await vi.advanceTimersByTimeAsync(500);
@@ -182,7 +312,7 @@ describe('handleContentOptimizationEvent_ACU 有界物化等待', () => {
 
     m.resolveGeneratedAiMessageIndex.mockReturnValue({ kind: 'pending_materialization', candidates: [] });
 
-    const promise = handleContentOptimizationEvent_ACU('GENERATION_ENDED', { ...baseIntent });
+    const promise = handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED', { ...baseIntent });
     await vi.advanceTimersByTimeAsync(500 + 3 * 100);
     await promise;
 
@@ -201,7 +331,7 @@ describe('handleContentOptimizationEvent_ACU 有界物化等待', () => {
 
     m.resolveGeneratedAiMessageIndex.mockReturnValue({ kind: 'ambiguous', candidates: [2, 3] });
 
-    const promise = handleContentOptimizationEvent_ACU('GENERATION_ENDED', { ...baseIntent });
+    const promise = handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED', { ...baseIntent });
     await vi.advanceTimersByTimeAsync(500);
     await promise;
 
@@ -214,17 +344,16 @@ describe('handleContentOptimizationEvent_ACU 有界物化等待', () => {
     expect(m.triggerAutomaticUpdateIfNeeded).not.toHaveBeenCalled();
   });
 
-  it('结束、接收和渲染通知共用防抖，合并为一次按需检查', async () => {
+  it('连续消息交付共用防抖，合并为一次按需检查', async () => {
     const { handleContentOptimizationEvent_ACU } = await import('../../../src/presentation/triggers/settings-ui-sync/settings-ui-connect');
     m.setChat([user, ai]);
     m.resolveGeneratedAiMessageIndex.mockReturnValue({ kind: 'resolved', messageIndex: 1 });
     m.evaluateNewMessageAction.mockReturnValue({ action: 'update_only', lastMessageIndex: 1 });
     const messageIntent = { ...baseIntent, eventMessageIdKind: 'index' as const, capturedAiFloorCount: 1 };
 
-    await handleContentOptimizationEvent_ACU('GENERATION_ENDED', { ...baseIntent, eventMessageId: 2 });
     await handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED', messageIntent);
     await vi.advanceTimersByTimeAsync(250);
-    await handleContentOptimizationEvent_ACU('CHARACTER_MESSAGE_RENDERED', messageIntent);
+    await handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED', messageIntent);
     await vi.advanceTimersByTimeAsync(499);
     expect(m.loadAllChatMessages).not.toHaveBeenCalled();
     expect(m.triggerAutomaticUpdateIfNeeded).not.toHaveBeenCalled();
@@ -248,7 +377,7 @@ describe('handleContentOptimizationEvent_ACU 有界物化等待', () => {
     expect(m.triggerAutomaticUpdateIfNeeded).not.toHaveBeenCalled();
 
     m.setChat([user, { ...ai, mes: '续写后的正文' }]);
-    await handleContentOptimizationEvent_ACU('CHARACTER_MESSAGE_RENDERED', messageIntent);
+    await handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED', messageIntent);
     await vi.advanceTimersByTimeAsync(500);
     expect(m.triggerAutomaticUpdateIfNeeded).not.toHaveBeenCalled();
     expect(m.evaluateNewMessageAction).toHaveBeenLastCalledWith(
@@ -274,7 +403,7 @@ describe('handleContentOptimizationEvent_ACU 有界物化等待', () => {
     const { handleContentOptimizationEvent_ACU } = await import('../../../src/presentation/triggers/settings-ui-sync/settings-ui-connect');
     m.resolveGeneratedAiMessageIndex.mockReturnValue({ kind: 'invalid_intent', reason: 'missing_chat_or_intent' });
 
-    await handleContentOptimizationEvent_ACU('GENERATION_ENDED', { ...baseIntent });
+    await handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED', { ...baseIntent });
     await vi.advanceTimersByTimeAsync(500);
 
     expect(m.evaluateNewMessageAction).not.toHaveBeenCalled();
@@ -287,7 +416,7 @@ describe('handleContentOptimizationEvent_ACU 有界物化等待', () => {
     m.setChat([user, ai, user]);
     m.evaluateNewMessageAction.mockReturnValue({ action: 'skip', skipReason });
 
-    await handleContentOptimizationEvent_ACU('GENERATION_ENDED');
+    await handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED');
     await vi.advanceTimersByTimeAsync(500);
 
     expect(m.executeContentOptimization).not.toHaveBeenCalled();
@@ -298,7 +427,7 @@ describe('handleContentOptimizationEvent_ACU 有界物化等待', () => {
     const { handleContentOptimizationEvent_ACU } = await import('../../../src/presentation/triggers/settings-ui-sync/settings-ui-connect');
     m.evaluateNewMessageAction.mockReturnValue({ action: 'skip', skipReason });
 
-    await handleContentOptimizationEvent_ACU('GENERATION_ENDED');
+    await handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED');
     await vi.advanceTimersByTimeAsync(500);
 
     expect(m.executeContentOptimization).not.toHaveBeenCalled();
@@ -350,7 +479,7 @@ describe('handleContentOptimizationEvent_ACU 有界物化等待', () => {
     // 第一次解析 pending，等待中模拟切聊天（currentChatFileIdentifier_ACU 变化）
     m.resolveGeneratedAiMessageIndex.mockReturnValueOnce({ kind: 'pending_materialization', candidates: [] });
 
-    const promise = handleContentOptimizationEvent_ACU('GENERATION_ENDED', { ...baseIntent });
+    const promise = handleContentOptimizationEvent_ACU('MESSAGE_RECEIVED', { ...baseIntent });
     await vi.advanceTimersByTimeAsync(500);
 
     // 修改 state-manager mock 的 currentChatFileIdentifier_ACU 需要重新 import，这里用 chatKey 不匹配验证

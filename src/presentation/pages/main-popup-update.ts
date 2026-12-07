@@ -61,11 +61,11 @@ export function generateUpdateTabHTML(): string {
                         <h3>Lọc nội dung</h3>
                         <div class="acu-grid">
                             <div>
-                            <label for="${SCRIPT_ID_PREFIX_ACU}-auto-update-token-threshold">Độ dài phản hồi tối thiểu để không bỏ qua cập nhật:</label>
+                            <label for="${SCRIPT_ID_PREFIX_ACU}-auto-update-token-threshold">Độ dài tối thiểu của phản hồi cốt truyện:</label>
                                 <div class="input-group">
                                 <input type="number" id="${SCRIPT_ID_PREFIX_ACU}-auto-update-token-threshold" min="0" step="100" placeholder="${DEFAULT_AUTO_UPDATE_TOKEN_THRESHOLD_ACU}">
                                 </div>
-                                <small class="notes" style="font-size: 0.85em; color: #888;">Bỏ qua tự động điền bảng khi phản hồi AI ngắn hơn độ dài này</small>
+                                <small class="notes" style="font-size: 0.85em; color: #888;">Số ký tự văn bản gốc (không phải token) của phản hồi cốt truyện cuối lô thấp hơn giá trị này thì bỏ qua điền bảng tự động</small>
                             </div>
                             <div>
                             <label for="${SCRIPT_ID_PREFIX_ACU}-table-max-retries">Số lần tự động thử lại điền bảng:</label>
