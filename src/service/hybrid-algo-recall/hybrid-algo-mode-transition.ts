@@ -192,6 +192,9 @@ function textMentionsRecallTagColumn_ACU(text: string): boolean {
 
 const RECALL_TAG_SQL_EXAMPLE_VALUE_ACU = 'Thực thể:Lâm Kiến Quốc(lão Lâm)[chính],phòng khám cũ | Khái niệm:cứu chữa thương tích,tiếp tế y tế | Mức độ:high | Phục bút:tung tích hòm thuốc';
 
+/** Entities match only on their full name or a listed alias, so the filler must always list short names. */
+const RECALL_TAG_ALIAS_RULE_ACU = 'Nhân vật có tên gọi tắt thì luôn ghi tên gọi tắt, biệt danh hoặc cách xưng hô khác trong ngoặc ngay sau tên đầy đủ, nhiều tên phân tách bằng dấu phẩy, ví dụ Oosuki Mamako(Mamako,Mama), vì truy hồi chỉ khớp tên đầy đủ hoặc tên trong ngoặc.';
+
 /**
  * 将「召回标签」列定义插入 note 的【列定义】小节末尾；若不存在该小节则追加至 note 末尾。
  */
@@ -278,20 +281,20 @@ export function appendRecallTagColumnToChronicleSheet_ACU(sheet: Sheet_ACU): She
     next.sourceData.ddl = appendRecallTagColumnToDDL_ACU(next.sourceData.ddl);
   }
 
-  const noteLine = `- Cột ${zeroBasedColNum}: ${HYBRID_ALGO_RECALL_COLUMN_NAME_ACU} - bắt buộc, định dạng cố định 4 đoạn \u201CThực thể:nhân vật(bí danh)[chính],địa điểm | Khái niệm:chủ đề 1,chủ đề 2 | Mức độ:milestone/high/normal/low | Phục bút:manh mối phục bút hoặc không\u201D; mở rộng tùy chọn \u201C| Ẩn ý:từ ẩn ý\u201D (tương ứng cột ${HYBRID_ALGO_RECALL_COLUMN_SQL_NAME_ACU}, nhiều giá trị trong cùng đoạn phân tách bằng dấu phẩy tiếng Anh , trong giá trị cấm có |, ; hoặc xuống dòng; điền tĩnh một lần, [chính] và \u201CẨn ý:\u201D là phần mở rộng tùy chọn)`;
+  const noteLine = `- Cột ${zeroBasedColNum}: ${HYBRID_ALGO_RECALL_COLUMN_NAME_ACU} - bắt buộc, định dạng cố định 4 đoạn \u201CThực thể:nhân vật(bí danh)[chính],địa điểm | Khái niệm:chủ đề 1,chủ đề 2 | Mức độ:milestone/high/normal/low | Phục bút:manh mối phục bút hoặc không\u201D; mở rộng tùy chọn \u201C| Ẩn ý:từ ẩn ý\u201D (tương ứng cột ${HYBRID_ALGO_RECALL_COLUMN_SQL_NAME_ACU}, nhiều giá trị trong cùng đoạn phân tách bằng dấu phẩy tiếng Anh , trong giá trị cấm có |, ; hoặc xuống dòng; điền tĩnh một lần, [chính] và \u201CẨn ý:\u201D là phần mở rộng tùy chọn) ${RECALL_TAG_ALIAS_RULE_ACU}`;
   const existingNote = typeof next.sourceData.note === 'string' ? next.sourceData.note : '';
   if (!textMentionsRecallTagColumn_ACU(existingNote)) {
     next.sourceData.note = insertRecallTagNoteLine_ACU(existingNote, noteLine);
   }
 
-  const initHint = `Bản ghi đầu tiên phải điền đồng thời cột ${zeroBasedColNum} (${HYBRID_ALGO_RECALL_COLUMN_NAME_ACU} / ${HYBRID_ALGO_RECALL_COLUMN_SQL_NAME_ACU}), điền tĩnh theo định dạng cố định 4 đoạn trong Note, nhiều giá trị phân tách bằng dấu phẩy tiếng Anh , trong giá trị cấm |, ; và xuống dòng, không có phục bút thì điền \u201Ckhông\u201D.`;
+  const initHint = `Bản ghi đầu tiên phải điền đồng thời cột ${zeroBasedColNum} (${HYBRID_ALGO_RECALL_COLUMN_NAME_ACU} / ${HYBRID_ALGO_RECALL_COLUMN_SQL_NAME_ACU}), điền tĩnh theo định dạng cố định 4 đoạn trong Note, nhiều giá trị phân tách bằng dấu phẩy tiếng Anh , trong giá trị cấm |, ; và xuống dòng, không có phục bút thì điền \u201Ckhông\u201D. ${RECALL_TAG_ALIAS_RULE_ACU}`;
   const existingInitNode = typeof next.sourceData.initNode === 'string' ? next.sourceData.initNode : '';
   if (!textMentionsRecallTagColumn_ACU(existingInitNode)) {
     const upgradedInit = upgradeChronicleTriggerTextForRecallTag_ACU(existingInitNode).replace(/\s+$/, '');
     next.sourceData.initNode = upgradedInit ? `${upgradedInit}\n${initHint}` : initHint;
   }
 
-  const insertHint = `Cột ${zeroBasedColNum} (${HYBRID_ALGO_RECALL_COLUMN_NAME_ACU} / ${HYBRID_ALGO_RECALL_COLUMN_SQL_NAME_ACU}) bắt buộc, điền tĩnh một lần theo định dạng cố định 4 đoạn, ví dụ \u201C${RECALL_TAG_SQL_EXAMPLE_VALUE_ACU} | Ẩn ý:nghi ngờ nội gián\u201D, nhiều giá trị phân tách bằng dấu phẩy tiếng Anh , trong giá trị cấm |, ; và xuống dòng, không có phục bút thì điền \u201Ckhông\u201D; [chính] và \u201CẨn ý:\u201D là phần mở rộng tùy chọn.`;
+  const insertHint = `Cột ${zeroBasedColNum} (${HYBRID_ALGO_RECALL_COLUMN_NAME_ACU} / ${HYBRID_ALGO_RECALL_COLUMN_SQL_NAME_ACU}) bắt buộc, điền tĩnh một lần theo định dạng cố định 4 đoạn, ví dụ \u201C${RECALL_TAG_SQL_EXAMPLE_VALUE_ACU} | Ẩn ý:nghi ngờ nội gián\u201D, nhiều giá trị phân tách bằng dấu phẩy tiếng Anh , trong giá trị cấm |, ; và xuống dòng, không có phục bút thì điền \u201Ckhông\u201D; [chính] và \u201CẨn ý:\u201D là phần mở rộng tùy chọn. ${RECALL_TAG_ALIAS_RULE_ACU}`;
   const existingInsertNode = typeof next.sourceData.insertNode === 'string' ? next.sourceData.insertNode : '';
   if (!textMentionsRecallTagColumn_ACU(existingInsertNode)) {
     const upgradedInsert = upgradeChronicleTriggerTextForRecallTag_ACU(existingInsertNode).replace(/\s+$/, '');

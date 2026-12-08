@@ -198,6 +198,10 @@ describe('appendRecallTagColumnToChronicleSheet_ACU（纯函数加列）', () =>
     expect(updated.sourceData.note).not.toContain('已回收');
     expect(updated.sourceData.note).not.toContain('未闭合');
     expect(updated.sourceData.insertNode).toContain('Cột 5 (Nhãn truy hồi / recall_tags)');
+    for (const field of ['note', 'initNode', 'insertNode'] as const) {
+      expect(updated.sourceData[field]).toContain('luôn ghi tên gọi tắt, biệt danh hoặc cách xưng hô khác trong ngoặc ngay sau tên đầy đủ');
+      expect(updated.sourceData[field]).toContain('Oosuki Mamako(Mamako,Mama)');
+    }
     expect(updated.sourceData.insertNode).toContain('[chính] và \u201CẨn ý:\u201D là phần mở rộng tùy chọn');
     expect(updated.sourceData.insertNode).not.toContain('线索线:');
     expect(updated.sourceData.insertNode).not.toContain('前因:');
