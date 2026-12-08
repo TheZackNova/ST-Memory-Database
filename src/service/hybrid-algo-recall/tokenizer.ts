@@ -106,6 +106,25 @@ export const CHINESE_STOPWORDS_ACU = new Set<string>([
   '走吧',
 ]);
 
+/**
+ * Common Vietnamese function words and chit-chat syllables. They are dropped from BM25 unigrams and
+ * break syllable pairs, so only content syllables and compounds ("lập đội", "biên chế") are indexed.
+ */
+export const VIETNAMESE_STOPWORDS_ACU = new Set<string>([
+  'và', 'của', 'là', 'có', 'không', 'được', 'cho', 'với', 'những', 'các', 'một', 'này', 'đó', 'kia',
+  'thì', 'mà', 'rồi', 'đã', 'sẽ', 'đang', 'cũng', 'như', 'khi', 'để', 'lại', 'ra', 'vào', 'ở', 'trong',
+  'trên', 'dưới', 'từ', 'đến', 'tới', 'nó', 'tôi', 'ta', 'mình', 'bạn', 'họ', 'chúng', 'gì',
+  'sao', 'nào', 'thế', 'vậy', 'nhé', 'nha', 'à', 'ạ', 'ừ', 'ơi', 'quá', 'rất', 'lắm', 'hơn', 'nhất',
+  'đi', 'nữa', 'còn', 'chưa', 'cái', 'hôm', 'nay', 'bây', 'giờ', 'nhưng', 'nếu', 'vì', 'nên', 'hay',
+  'hoặc', 'thôi', 'đây', 'kìa', 'ấy', 'chứ', 'hả', 'nhỉ', 'đâu', 'bị', 'bởi', 'về', 'theo', 'qua',
+]);
+
+/** Latin-script runs (including Vietnamese letters with diacritics), digits, underscores and hyphens. */
+const LATIN_OR_CJK_RUN_REGEX = /[\p{Script=Latin}\p{N}_-]+|[㐀-鿿]+/gu;
+const HAS_LATIN_LETTER_OR_DIGIT_REGEX = /[\p{Script=Latin}\p{N}]/u;
+const NON_ASCII_REGEX = /[^\x00-\x7f]/;
+const CJK_CHAR_REGEX = /[㐀-鿿]/;
+
 /** 纯中文结构助词/语气词分隔符：切分 CJK 子串以减少跨边界噪声 bigram */
 const CJK_PARTICLE_SPLIT_REGEX = /[的了着吗呢吧啊呀哦嗯哈嘛哇哟呗啦么]+/;
 
@@ -115,7 +134,8 @@ const FULLWIDTH_ASCII_OFFSET = 0xfee0;
  * 归一化文本用于词典匹配与索引键：全角 ASCII 转半角、小写化、折叠空白。
  */
 export function normalizeSurface_ACU(text: unknown): string {
-  const raw = String(text ?? '');
+  // NFC first: Vietnamese text may arrive decomposed (base letter + combining marks).
+  const raw = String(text ?? '').normalize('NFC');
   if (!raw) return '';
   let converted = '';
   for (let i = 0; i < raw.length; i += 1) {
@@ -131,18 +151,19 @@ export function normalizeSurface_ACU(text: unknown): string {
   return converted.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
-function isAsciiWordChar_ACU(ch: string | undefined): boolean {
+/** Word character of a Latin-script word (ASCII or Vietnamese letters with diacritics), digit or underscore. */
+function isLatinWordChar_ACU(ch: string | undefined): boolean {
   if (!ch) return false;
-  const code = ch.charCodeAt(0);
-  return (
-    (code >= 48 && code <= 57) ||
-    (code >= 97 && code <= 122) ||
-    (code >= 65 && code <= 90) ||
-    code === 95
-  );
+  return ch === '_' || HAS_LATIN_LETTER_OR_DIGIT_REGEX.test(ch);
 }
 
-const PURE_ASCII_SURFACE_REGEX = /^[a-z0-9_-]+$/;
+/**
+ * Surfaces without CJK characters (English, romanized names, Vietnamese) must match whole words:
+ * "lâm" must not match inside "lâmle". CJK surfaces have no word boundaries and match anywhere.
+ */
+function needsWordBoundary_ACU(surface: string): boolean {
+  return !CJK_CHAR_REGEX.test(surface);
+}
 
 export interface PoolEntityMatch_ACU {
   entityId: string;
@@ -174,10 +195,10 @@ export function matchPoolEntities_ACU(
         if (surface.length < 2) continue;
         if (i + surface.length > normalized.length) continue;
         if (!normalized.startsWith(surface, i)) continue;
-        if (PURE_ASCII_SURFACE_REGEX.test(surface)) {
+        if (needsWordBoundary_ACU(surface)) {
           const prevChar = i > 0 ? normalized[i - 1] : undefined;
           const nextChar = normalized[i + surface.length];
-          if (isAsciiWordChar_ACU(prevChar) || isAsciiWordChar_ACU(nextChar)) {
+          if (isLatinWordChar_ACU(prevChar) || isLatinWordChar_ACU(nextChar)) {
             continue;
           }
         }
@@ -228,10 +249,10 @@ export function matchPoolConcepts_ACU(
         if (term.length < 2) continue;
         if (i + term.length > normalized.length) continue;
         if (!normalized.startsWith(term, i)) continue;
-        if (PURE_ASCII_SURFACE_REGEX.test(term)) {
+        if (needsWordBoundary_ACU(term)) {
           const prevChar = i > 0 ? normalized[i - 1] : undefined;
           const nextChar = normalized[i + term.length];
-          if (isAsciiWordChar_ACU(prevChar) || isAsciiWordChar_ACU(nextChar)) {
+          if (isLatinWordChar_ACU(prevChar) || isLatinWordChar_ACU(nextChar)) {
             continue;
           }
         }
@@ -342,21 +363,38 @@ export function tokenizeTextForBm25_ACU(
     }
   }
 
-  const pattern = /[a-z0-9_-]{2,}|[\u3400-\u9fff]+/g;
+  const pattern = new RegExp(LATIN_OR_CJK_RUN_REGEX.source, LATIN_OR_CJK_RUN_REGEX.flags);
+  // Previous Latin word, kept only while the next word may still pair with it (separated by one space).
+  let previousWord: { text: string; end: number } | null = null;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(textForNgrams)) !== null) {
     const part = match[0];
     if (!part) continue;
-    if (part.charCodeAt(0) >= 0x3400) {
+    if (CJK_CHAR_REGEX.test(part[0])) {
+      previousWord = null;
       if (part.length >= 2) {
         const ngrams = extractCjkNgrams_ACU(part);
         for (let i = 0; i < ngrams.length; i += 1) {
           tokens.push(ngrams[i]);
         }
       }
-    } else if (/[a-z0-9]/.test(part)) {
-      tokens.push(part);
+      continue;
     }
+    if (!HAS_LATIN_LETTER_OR_DIGIT_REGEX.test(part) || VIETNAMESE_STOPWORDS_ACU.has(part)) {
+      previousWord = null;
+      continue;
+    }
+    if (part.length >= 2) tokens.push(part);
+    // Vietnamese words are usually two syllables ("l\u1eadp \u0111\u1ed9i", "bi\u00ean ch\u1ebf"): index adjacent syllable pairs.
+    // Pairs are only built when one side carries Vietnamese letters, so English tokenization is unchanged.
+    if (
+      previousWord
+      && textForNgrams.slice(previousWord.end, match.index) === ' '
+      && (NON_ASCII_REGEX.test(previousWord.text) || NON_ASCII_REGEX.test(part))
+    ) {
+      tokens.push(`${previousWord.text} ${part}`);
+    }
+    previousWord = { text: part, end: match.index + part.length };
   }
 
   return tokens;
@@ -370,18 +408,18 @@ export function extractBigramSet_ACU(text: unknown): Set<string> {
   const set = new Set<string>();
   if (!normalized) return set;
 
-  const pattern = /[a-z0-9_-]{2,}|[\u3400-\u9fff]+/g;
+  const pattern = new RegExp(LATIN_OR_CJK_RUN_REGEX.source, LATIN_OR_CJK_RUN_REGEX.flags);
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(normalized)) !== null) {
     const part = match[0];
     if (!part) continue;
-    if (part.charCodeAt(0) >= 0x3400) {
+    if (CJK_CHAR_REGEX.test(part[0])) {
       if (part.length >= 2) {
         for (let i = 0; i <= part.length - 2; i += 1) {
           set.add(part.slice(i, i + 2));
         }
       }
-    } else if (/[a-z0-9]/.test(part)) {
+    } else if (part.length >= 2 && HAS_LATIN_LETTER_OR_DIGIT_REGEX.test(part)) {
       set.add(part);
     }
   }
