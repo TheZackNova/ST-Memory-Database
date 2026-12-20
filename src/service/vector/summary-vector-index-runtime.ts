@@ -78,9 +78,11 @@ export interface SummaryVectorIndexRuntimeOptions_ACU {
     assertActive?: () => void;
     /** 同步宿主本轮已加载的纪要行状态；仅按世界书和 uid 匹配。 */
     onVectorTableEntriesApplied?: (book: string, entries: Array<{ uid: unknown; type: string }>) => void;
+    /** 宿主本次请求已加载的原生世界书条目，按编码索引同步蓝灯。 */
+    loadedEntries?: Record<string, any[]>;
     /**
-     * 跳过 8s 去重窗口。仅供"索引自愈重建后在同一次发送里补跑召回"使用：
-     * 第一次调用已登记签名，不绕过的话补跑会被当作重复钩子触发直接去重掉。
+     * 跳过 8s 去重窗口。供"索引自愈重建后在同一次发送里补跑召回"与重生成 / Swipe / 续写使用：
+     * 前者第一次调用已登记签名，后者与上一轮用户输入相同，不绕过都会被当作重复钩子触发直接去重掉。
      */
     bypassDedupe?: boolean;
 }
@@ -565,7 +567,7 @@ async function upsertOriginalSummaryIndexEntry_ACU(content: string): Promise<voi
  */
 async function applyVectorTableBlueLights_ACU(
     selectedRows: ChatSummaryVectorIndexRow_ACU[],
-    options: { all?: boolean; assertActive?: () => void; onVectorTableEntriesApplied?: SummaryVectorIndexRuntimeOptions_ACU['onVectorTableEntriesApplied'] } = {},
+    options: { all?: boolean } & Pick<SummaryVectorIndexRuntimeOptions_ACU, 'assertActive' | 'onVectorTableEntriesApplied' | 'loadedEntries'> = {},
 ): Promise<number> {
     const selectedIndexCodes = (Array.isArray(selectedRows) ? selectedRows : [])
         .map((row) => normalizeText_ACU(row?.indexCode))
@@ -574,6 +576,7 @@ async function applyVectorTableBlueLights_ACU(
         all: options.all,
         assertActive: options.assertActive,
         onEntriesApplied: options.onVectorTableEntriesApplied,
+        loadedEntries: options.loadedEntries,
     });
 }
 
@@ -586,13 +589,14 @@ async function finalizeVectorTableRecallResult_ACU(
     result: SummaryVectorIndexRuntimeResult_ACU,
     assertActive?: () => void,
     onVectorTableEntriesApplied?: SummaryVectorIndexRuntimeOptions_ACU['onVectorTableEntriesApplied'],
+    loadedEntries?: Record<string, any[]>,
 ): Promise<SummaryVectorIndexRuntimeResult_ACU> {
     assertActive?.();
     if (result.reason === 'deduped') return result;
     setLastSummaryVectorRecallSucceeded_ACU(false);
     if (result.reason === 'below_min_rows') {
         try {
-            const blueLightCount = await applyVectorTableBlueLights_ACU([], { all: true, assertActive, onVectorTableEntriesApplied });
+            const blueLightCount = await applyVectorTableBlueLights_ACU([], { all: true, assertActive, onVectorTableEntriesApplied, loadedEntries });
             logDebug_ACU(['[向量表格] 纪要行数不足保留相关纪要条数，不召回，全部 ', blueLightCount, ' 条纪要条目切为蓝灯。'].join(''));
             return { ...result, injectedCount: blueLightCount };
         } catch (error: any) {
@@ -601,7 +605,7 @@ async function finalizeVectorTableRecallResult_ACU(
         }
     } else if (!(result.success === true && result.skipped !== true)) {
         try {
-            await applyVectorTableBlueLights_ACU([], { assertActive, onVectorTableEntriesApplied });
+            await applyVectorTableBlueLights_ACU([], { assertActive, onVectorTableEntriesApplied, loadedEntries });
         } catch (error: any) {
             assertActive?.();
             logWarn_ACU('[向量表格] 召回未成功，撤回纪要蓝灯失败:', error?.message || error);
@@ -1015,7 +1019,7 @@ export async function processSummaryVectorIndexBeforeGeneration_ACU(
         assertActive();
         const stamped: SummaryVectorIndexRuntimeResult_ACU = { ...result, mode: isVectorTable ? 'vector' : 'crossfire' };
         return isVectorTable
-            ? finalizeVectorTableRecallResult_ACU(stamped, assertActive, options.onVectorTableEntriesApplied)
+            ? finalizeVectorTableRecallResult_ACU(stamped, assertActive, options.onVectorTableEntriesApplied, options.loadedEntries)
             : finalizeSummaryVectorRecallResult_ACU(stamped, overviewRows);
     };
     // 向量表格：实时纪要行数不足保留相关纪要条数时不召回，全部纪要条目直接切为蓝灯，
@@ -1311,7 +1315,7 @@ export async function processSummaryVectorIndexBeforeGeneration_ACU(
 
     if (isVectorTable) {
         const blueLightCount = await applyVectorTableBlueLights_ACU(selected.map((candidate) => candidate.row), {
-            assertActive, onVectorTableEntriesApplied: options.onVectorTableEntriesApplied,
+            assertActive, onVectorTableEntriesApplied: options.onVectorTableEntriesApplied, loadedEntries: options.loadedEntries,
         });
         logDebug_ACU(['[向量表格] 召回 ', selected.length, ' 条纪要，已切为蓝灯 ', blueLightCount, ' 条，其余纪要条目保持模板类型；纪要索引保持完整目录。rerank=', rerank.status].join(''));
         return await finalizeRecall({

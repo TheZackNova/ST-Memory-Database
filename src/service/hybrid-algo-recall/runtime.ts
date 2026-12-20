@@ -77,6 +77,8 @@ export interface RunHybridAlgoNormalModeRecallOptions_ACU {
   source?: string;
   assertActive?: () => void;
   onEntriesApplied?: ChronicleBlueLightEntriesAppliedCallback_ACU;
+  /** 宿主本次请求已加载的原生世界书条目，按编码索引同步蓝灯。 */
+  loadedEntries?: Record<string, any[]>;
 }
 
 export interface RunHybridAlgoNormalModeRecallResult_ACU {
@@ -464,10 +466,12 @@ export async function runHybridAlgoNormalModeRecall_ACU(
           all: true,
           assertActive: options.assertActive,
           onEntriesApplied: options.onEntriesApplied,
+          loadedEntries: options.loadedEntries,
         })
       : await applyChronicleTableBlueLights_ACU(recallResult.selectedIndexCodes, {
           assertActive: options.assertActive,
           onEntriesApplied: options.onEntriesApplied,
+          loadedEntries: options.loadedEntries,
         });
 
     setLastHybridAlgoRecallDiagnostic_ACU(

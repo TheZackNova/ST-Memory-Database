@@ -24,6 +24,11 @@ export interface ApplyChronicleTableBlueLightsOptions_ACU {
     onEntriesApplied?: ChronicleBlueLightEntriesAppliedCallback_ACU;
     /** 兼容向量模式既有回调字段名；若同时提供 onEntriesApplied，优先使用 onEntriesApplied。 */
     onVectorTableEntriesApplied?: ChronicleBlueLightEntriesAppliedCallback_ACU;
+    /**
+     * 宿主本次请求已加载的原生世界书条目。Swipe 投影会删建条目并分配新 uid，
+     * 按 uid 同步必然错过，因此这里按注释与编码索引关键词直接改写 constant。
+     */
+    loadedEntries?: Record<string, any[]>;
 }
 
 const HYBRID_ALGO_RECALL_TAG_COLUMN_NAMES_ACU = new Set([
@@ -120,6 +125,8 @@ export async function applyChronicleTableBlueLights_ACU(
     const isChronicleRowComment = (comment: string): boolean =>
         comment.startsWith(rowPrefix) && /^\d+$/.test(comment.slice(rowPrefix.length));
     const selectedCodes = extractSelectedIndexCodes_ACU(selectedIndexCodes);
+    const isSelected = (rawKeys: unknown): boolean => options.all === true
+        || (Array.isArray(rawKeys) && rawKeys.some(key => selectedCodes.has(normalizeText_ACU(key))));
     const entries = await worldbookService.getLorebookEntries_ACU(targetLorebook);
     options.assertActive?.();
     const updates: Array<{ uid: any; type: string }> = [];
@@ -127,8 +134,7 @@ export async function applyChronicleTableBlueLights_ACU(
     let blueLightCount = 0;
     for (const entry of Array.isArray(entries) ? entries : []) {
         if (entry?.uid == null || !isChronicleRowComment(String(entry?.comment || ''))) continue;
-        const keys = Array.isArray(entry.keys) ? entry.keys.map((key: any) => normalizeText_ACU(key)) : [];
-        const selected = options.all === true || keys.some((key: string) => selectedCodes.has(key));
+        const selected = isSelected(entry.keys);
         if (selected) blueLightCount += 1;
         const nextType = selected ? 'constant' : restoreType;
         applied.push({ uid: entry.uid, type: nextType });
@@ -139,5 +145,12 @@ export async function applyChronicleTableBlueLights_ACU(
     options.assertActive?.();
     const onEntriesApplied = options.onEntriesApplied ?? options.onVectorTableEntriesApplied;
     onEntriesApplied?.(targetLorebook, applied);
+    for (const list of Object.values(options.loadedEntries ?? {})) {
+        if (!Array.isArray(list)) continue;
+        for (const entry of list) {
+            if (entry?.world !== targetLorebook || !isChronicleRowComment(String(entry.comment || ''))) continue;
+            entry.constant = isSelected(entry.key) || restoreType === 'constant';
+        }
+    }
     return blueLightCount;
 }

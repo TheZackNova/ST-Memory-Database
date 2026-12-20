@@ -2250,6 +2250,47 @@ describe('向量模式宿主普通发送', () => {
     expect(lores.characterLore.map(entry => entry.constant)).toEqual([false, true]);
   });
 
+  // Trả về lỗi của bước gửi nội dung, undefined nghĩa là lần tạo đi tiếp.
+  async function replay(type: 'regenerate' | 'swipe' | 'continue', lores: Record<string, any[]> = { globalLore: [] }) {
+    await m.api.eventSource.emit('after_commands', type, {}, false);
+    if (type === 'regenerate' && !m.api.chat.at(-1).is_user) m.api.chat.pop();
+    try { await m.api.eventSource.emit('worldinfo_entries_loaded', lores); } catch { /* host nuốt lỗi ở lớp này */ }
+    await m.api.eventSource.emit('generate_after_data', {}, false);
+  }
+
+  it.each(['regenerate', 'swipe', 'continue'] as const)('%s: chạy lại truy hồi vector theo tin người dùng cuối', async type => {
+    m.shouldProcessSummary.mockReturnValue(false);
+    m.input = '';
+    m.api.chat = [{ is_user: true, mes: 'Câu hỏi của người dùng' }, { is_user: false, mes: '旧回复' }];
+    m.processBeforeGen.mockResolvedValue({ success: true, injectedCount: 1 });
+    const lores = { globalLore: [] as any[] };
+
+    await replay(type, lores);
+
+    expect(m.processBeforeGen).toHaveBeenCalledOnce();
+    expect(m.processBeforeGen.mock.calls[0][0]).toMatchObject({
+      userInput: 'Câu hỏi của người dùng', source: 'worldinfo_entries_loaded', bypassDedupe: true,
+    });
+    expect(m.processBeforeGen.mock.calls[0][0].loadedEntries).toBe(lores);
+    expect(m.ensureSeed).not.toHaveBeenCalled();
+  });
+
+  it('truy hồi vector lỗi khi swipe: báo người dùng và vẫn tạo tiếp', async () => {
+    m.input = '';
+    m.api.chat = [{ is_user: true, mes: 'Câu hỏi' }, { is_user: false, mes: '旧回复' }];
+    m.processBeforeGen.mockResolvedValue({ success: false, reason: 'embedding_failed' });
+
+    await expect(replay('swipe')).resolves.toBeUndefined();
+    expect(showToastr_ACU).toHaveBeenCalledWith('warning', expect.stringContaining('không có ký ức'), 'Bảng vector');
+  });
+
+  it('chế độ giao hỏa không chạy lại truy hồi khi regenerate', async () => {
+    m.vectorPlan = { kind: 'crossfire' };
+    m.api.chat = [{ is_user: true, mes: 'Câu hỏi' }, { is_user: false, mes: '旧回复' }];
+    await replay('regenerate');
+    expect(m.processBeforeGen).not.toHaveBeenCalled();
+  });
+
   it.each(['stop', 'signal', 'chat'])('召回结束到正文请求之间的 %s 仍阻断正文', async cause => {
     const controller = new AbortController();
     m.api.chat = [{ is_user: true, mes: '已有正文' }];

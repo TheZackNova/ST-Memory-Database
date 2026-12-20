@@ -250,6 +250,8 @@ export   function mainInitialize_ACU() {
         };
         let swipeWorldbookRequest: {
           intent: NativeSwipeTableIntent_ACU; chatKey: string; isolationKey: string; isCurrentChat: () => boolean;
+          /** 本次正文实际使用的表格基线（不含被替换回复写入的行）。 */
+          tableData?: Record<string, any>;
         } | null = null;
         const applySwipeTableView = async (
           operation: () => Promise<NativeSwipeTableResult_ACU | 'registered'>, isCurrent: () => boolean,
@@ -979,6 +981,8 @@ export   function mainInitialize_ACU() {
             kind: 'vector' | 'hybrid_algo';
             chat: any[]; chatKey: string; isolationKey: string; messageIndex: number;
             awaitUserMessage: boolean;
+            /** 重写或续写已有回复：不新建用户楼层，召回失败或未执行时放行正文。 */
+            replayType?: 'regenerate' | 'swipe' | 'continue';
             generationContext: GenerationContext_ACU | undefined;
             controller: AbortController; restoreUi: () => void; disposeSignal: () => void;
             appliedLorebookEntries?: { book: string; entries: Array<{ uid: unknown; type: string }> };
@@ -1032,11 +1036,19 @@ export   function mainInitialize_ACU() {
               try {
                 assertVectorSend(send);
                 await runWithAbortSignal_ACU(send.controller.signal, async () => {
-                  await ensureInitialSeedCheckpointBeforeGeneration_ACU('hybrid_algo_after_user_message');
-                  assertVectorSend(send);
+                  if (!send.replayType) {
+                    await ensureInitialSeedCheckpointBeforeGeneration_ACU('hybrid_algo_after_user_message');
+                    assertVectorSend(send);
+                  }
+                  const replacesTail = send.replayType && send.replayType !== 'continue'
+                    && send.chat.length > 0 && !send.chat[send.chat.length - 1]?.is_user;
+                  const swipeTableData = send.replayType === 'swipe' ? swipeWorldbookRequest?.tableData : undefined;
                   const result = await runHybridAlgoNormalModeRecall_ACU({
                     userInput,
-                    chat: send.chat,
+                    // 被替换的旧回复不属于新正文的上下文，不能参与召回。
+                    chat: replacesTail ? send.chat.slice(0, -1) : send.chat,
+                    ...(swipeTableData ? { tableData: swipeTableData } : {}),
+                    loadedEntries: lores,
                     source: lores ? 'worldinfo_entries_loaded' : 'user_message_rendered',
                     assertActive: () => assertVectorSend(send),
                     onEntriesApplied: (book, entries) => {
@@ -1064,11 +1076,16 @@ export   function mainInitialize_ACU() {
             try {
               assertVectorSend(send);
               const result = await runWithAbortSignal_ACU(send.controller.signal, async () => {
-                await ensureInitialSeedCheckpointBeforeGeneration_ACU('vector_after_user_message');
-                assertVectorSend(send);
+                if (!send.replayType) {
+                  await ensureInitialSeedCheckpointBeforeGeneration_ACU('vector_after_user_message');
+                  assertVectorSend(send);
+                }
                 const result = await processSummaryVectorIndexBeforeGenerationWithUI_ACU({
                   userInput, source: lores ? 'worldinfo_entries_loaded' : 'user_message_rendered', signal: send.controller.signal,
                   assertActive: () => assertVectorSend(send),
+                  // 重写或续写与上一轮用户输入相同，不能被 8s 去重窗口跳过。
+                  ...(send.replayType ? { bypassDedupe: true } : {}),
+                  ...(lores ? { loadedEntries: lores } : {}),
                   onVectorTableEntriesApplied: lores ? (book, entries) => {
                     assertVectorSend(send);
                     syncBlueLightsToLores(lores, book, entries);
@@ -1082,6 +1099,12 @@ export   function mainInitialize_ACU() {
               }
             } catch (error) {
               assertVectorSend(send);
+              if (send.replayType) {
+                // 宿主此时可能已删除旧回复或建立空候选，中止会留下残缺楼层，因此提示后放行。
+                logWarn_ACU('[向量表格] 重写回复前召回失败，本次生成继续:', error);
+                showToastr_ACU('warning', 'Truy hồi kỷ yếu thất bại, lần tạo này vẫn tiếp tục nhưng không có ký ức.', 'Bảng vector');
+                return;
+              }
               logWarn_ACU('[向量表格] 发送前召回失败，本次生成已停止:', error);
               showToastr_ACU('error', 'Truy hồi kỷ yếu thất bại, đã dừng lần tạo này.', 'Bảng vector');
               abortWithReason_ACU(send.controller, new DOMException('Truy hồi kỷ yếu thất bại, đã dừng lần tạo này.', 'AbortError'));
@@ -1136,7 +1159,11 @@ export   function mainInitialize_ACU() {
                 // 普通生成已消费输入框；只复用原用户楼，不再读等待中新写的草稿。
                 // 不注入 releaseHost：宿主 getSortedEntries 吞掉此异常并继续 Generate，
                 // 此时解锁会在本次生成仍在途时放开 is_send_press；取消由 GENERATE_AFTER_DATA 门传播并解锁。
-                await waitForVectorRecall(pending, String(pending.chat[pending.messageIndex]?.mes || ''), lores);
+                // 重生成会先删除旧回复再到达这里，因此最后一条用户楼层必须现取。
+                const userMessage = pending.replayType
+                  ? [...pending.chat].reverse().find((message: any) => message?.is_user)
+                  : pending.chat[pending.messageIndex];
+                await waitForVectorRecall(pending, String(userMessage?.mes || ''), lores);
                 return;
               }
               const currentSend = vectorGenerationSend;
@@ -1154,6 +1181,8 @@ export   function mainInitialize_ACU() {
             installHostEventWaitGate_ACU(source, SillyTavern_API_ACU.eventTypes.GENERATE_AFTER_DATA, async (data: unknown, dryRun: boolean) => {
               const send = vectorGenerationSend;
               if (!send || dryRun || shouldBypassGenerateAfterDataWaitGate_ACU(data)) return;
+              // 重写或续写只补充记忆，停止由宿主自身的请求取消处理，不在这里中断已改动的楼层。
+              if (send.replayType) { finishVectorGeneration(send); return; }
               try {
                 assertVectorSend(send);
                 if (pendingVectorSend === send || activeVectorWait === send) {
@@ -1162,6 +1191,39 @@ export   function mainInitialize_ACU() {
               } finally { finishVectorGeneration(send); }
             }, { releaseHost });
           }
+          /** 登记一次重写/续写召回，真正执行在本次世界书加载完成时。 */
+          const beginRecallReplay = (type: any, params: any, generationContext: GenerationContext_ACU | undefined): boolean => {
+            if (type !== 'regenerate' && type !== 'swipe' && type !== 'continue') return false;
+            if (!SillyTavern_API_ACU.eventTypes.WORLDINFO_ENTRIES_LOADED) return false;
+            if (params?.automatic_trigger || isQuietLikeGeneration_ACU(type, params)) return false;
+            const chat = SillyTavern_API_ACU.chat;
+            if (!Array.isArray(chat) || !chat.some(message => message?.is_user)) return false;
+            // 续写带有草稿或末楼是用户消息时，沿用普通发送路径。
+            if (type === 'continue' && (getSendTextareaValue_ACU().trim() || chat[chat.length - 1]?.is_user)) return false;
+            if (isZeroLayerOwnedChat_ACU()) return false;
+            // 交火把召回结果写入纪要索引正文，不切换蓝灯，不在此重跑。
+            const kind: VectorSend['kind'] | null = isHybridAlgoRecallEnabledSafe_ACU() ? 'hybrid_algo'
+              : getVectorPipelinePlanForCurrentChat_ACU()?.kind === 'vector' ? 'vector' : null;
+            if (!kind) return false;
+            // 宿主同一时刻只有一个正文生成，残留租约属于已失效的请求。
+            cancelVectorSend();
+            if (vectorGenerationSend) finishVectorGeneration(vectorGenerationSend);
+            const controller = new AbortController();
+            const signal: AbortSignal | undefined = params?.signal;
+            const abort = () => controller.abort();
+            signal?.addEventListener('abort', abort, { once: true });
+            if (signal?.aborted) abort();
+            const send: VectorSend = {
+              kind, replayType: type,
+              chat, chatKey: currentChatFileIdentifier_ACU, isolationKey: getCurrentIsolationKey_ACU(),
+              messageIndex: chat.length - 1, controller, awaitUserMessage: false, generationContext,
+              restoreUi: () => undefined,
+              disposeSignal: () => signal?.removeEventListener('abort', abort),
+            };
+            pendingVectorSend = send;
+            vectorGenerationSend = send;
+            return true;
+          };
           installPlotSendEventGate_ACU(source, eventType, { releaseHost });
           installHostEventWaitGate_ACU(source, eventType, async () => {
             const pending = pendingVectorSend;
@@ -1180,6 +1242,11 @@ export   function mainInitialize_ACU() {
               : undefined;
             debug?.step('after_commands', { seq: generationContext?.seq,
               quietLike: isQuietLikeGeneration_ACU(type, params), dryRun: Boolean(dryRun), automatic: Boolean(params?.automatic_trigger) });
+            // 填表刷新会把纪要条目恢复为绿灯，重写或续写回复时必须重新召回，否则本次正文没有记忆。
+            if (!dryRun && !params?._qrf_processed_by_hook && beginRecallReplay(type, params, generationContext)) {
+              debug?.step('plot_skip', { reason: 'recall_replay' });
+              return;
+            }
             // 内部生成继续自己的请求；普通用户发送不能借忙碌早退绕过规划。
             if (dryRun || type === 'regenerate' || params?._qrf_processed_by_hook) {
               debug?.step('plot_skip', { reason: params?._qrf_processed_by_hook ? 'already_processed' : 'event_filtered' });
@@ -1439,8 +1506,12 @@ export   function mainInitialize_ACU() {
               }
             };
             try {
-              await projectTableWorldbookForRequest_ACU(lores, () =>
-                readNativeSwipeWorldbookProjection_ACU(request.intent, request.chatKey, request.isolationKey, assertCurrent), assertCurrent);
+              await projectTableWorldbookForRequest_ACU(lores, async () => {
+                const projection = await readNativeSwipeWorldbookProjection_ACU(
+                  request.intent, request.chatKey, request.isolationKey, assertCurrent);
+                request.tableData = projection.data;
+                return projection;
+              }, assertCurrent);
             } catch (error) {
               if (swipeWorldbookRequest === request && !(error instanceof DOMException && error.name === 'AbortError')) {
                 logWarn_ACU('[Swipe] 正文请求的数据库世界书投影失败。', error);

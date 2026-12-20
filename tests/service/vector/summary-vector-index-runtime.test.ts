@@ -743,6 +743,16 @@ describe('processSummaryVectorIndexBeforeGeneration_ACU hybrid retrieval', () =>
     expect(applied).not.toHaveBeenCalled();
   });
 
+  it('đồng bộ entry đã nạp của yêu cầu theo mã chỉ mục dù uid đã đổi', async () => {
+    setVectorTableFixture_ACU();
+    const loaded = h.entries.map((entry: any, index: number) => ({
+      world: 'book', uid: 900 + index, comment: entry.comment, key: entry.keys, constant: false,
+    }));
+    await expect(processSummaryVectorIndexBeforeGeneration_ACU({ userInput: 'find dense', loadedEntries: { globalLore: loaded } }))
+      .resolves.toMatchObject({ success: true, mode: 'vector', injectedCount: 1 });
+    expect(loaded.filter((entry: any) => entry.constant).map((entry: any) => entry.uid)).toEqual([900]);
+  });
+
   it('向量召回失败撤回蓝灯时同步本轮扫描状态', async () => {
     setVectorTableFixture_ACU();
     h.createEmbeddings.mockRejectedValueOnce(new Error('embedding down'));

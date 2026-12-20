@@ -984,5 +984,92 @@ describe('hybrid-algo-recall runtime (normal mode & zero-layer)', () => {
       expect(lores.characterLore[2].constant).toBe(true); // AM0004
       expect(lores.characterLore[3].constant).toBe(true); // AM0006
     });
+
+    // Nội dung nạp cho yêu cầu swipe được dựng lại với uid mới, nên uid ở đây cố ý khác uid trong lorebook.
+    const rebuiltLores = () => ({
+      globalLore: [1, 2, 3, 4, 5, 6].map((row) => ({
+        world: 'test-chronicle-book',
+        uid: 900 + row,
+        comment: `TavernDB-ACU-CustomExport-纪要表-${row}`,
+        key: [`AM000${row}`],
+        constant: false,
+      })),
+    });
+    const constantCodes = (lores: ReturnType<typeof rebuiltLores>) =>
+      lores.globalLore.filter((entry) => entry.constant).map((entry) => entry.key[0]);
+    const QUESTION = '老林在旧诊所查到的失窃吗啡和药箱怎么样了？';
+
+    it('regenerate: chạy lại truy hồi theo tin người dùng sau khi host xóa câu trả lời cũ', async () => {
+      mocks.chat = [
+        { is_user: false, is_system: false, mes: '开场：风雪中的营地。' },
+        { is_user: true, is_system: false, mes: QUESTION },
+        { is_user: false, is_system: false, mes: '旧回复' },
+      ];
+      mocks.textareaInput = 'bản nháp chưa gửi';
+
+      await mocks.eventSource.emit('generation_after_commands', 'regenerate', {}, false);
+      mocks.chat.pop();
+      const lores = rebuiltLores();
+      await mocks.eventSource.emit('worldinfo_entries_loaded', lores);
+      await mocks.eventSource.emit('generate_after_data', {}, false);
+
+      expect(constantCodes(lores)).toEqual(['AM0001', 'AM0004', 'AM0006']);
+      expect(mocks.orchestrateStrategy1).not.toHaveBeenCalled();
+    });
+
+    it('swipe: chạy lại truy hồi và không dùng câu trả lời đang bị thay làm ngữ cảnh', async () => {
+      mocks.chat = [
+        { is_user: false, is_system: false, mes: '开场：风雪中的营地。' },
+        { is_user: true, is_system: false, mes: QUESTION },
+        { is_user: false, is_system: false, mes: '周明在集市广场用罐头换取净水滤芯' },
+      ];
+
+      await mocks.eventSource.emit('generation_after_commands', 'swipe', {}, false);
+      const lores = rebuiltLores();
+      await mocks.eventSource.emit('worldinfo_entries_loaded', lores);
+      await mocks.eventSource.emit('generate_after_data', {}, false);
+
+      expect(constantCodes(lores)).toEqual(['AM0001', 'AM0004', 'AM0006']);
+    });
+
+    it('continue không có bản nháp: chạy lại truy hồi', async () => {
+      mocks.chat = [
+        { is_user: true, is_system: false, mes: QUESTION },
+        { is_user: false, is_system: false, mes: '老林打开了药箱' },
+      ];
+      mocks.textareaInput = '';
+
+      await mocks.eventSource.emit('generation_after_commands', 'continue', {}, false);
+      const lores = rebuiltLores();
+      await mocks.eventSource.emit('worldinfo_entries_loaded', lores);
+      await mocks.eventSource.emit('generate_after_data', {}, false);
+
+      expect(constantCodes(lores)).toContain('AM0001');
+    });
+
+    it('swipe không nạp sổ thế giới thì vẫn cho gửi, không chặn lần tạo', async () => {
+      mocks.chat = [
+        { is_user: true, is_system: false, mes: QUESTION },
+        { is_user: false, is_system: false, mes: '旧回复' },
+      ];
+      await mocks.eventSource.emit('generation_after_commands', 'swipe', {}, false);
+      await expect(mocks.eventSource.emit('generate_after_data', {}, false)).resolves.not.toThrow();
+    });
+
+    it.each([
+      ['dryRun', 'swipe', {}, true, 'hybrid_algo'],
+      ['tự động kích hoạt', 'regenerate', { automatic_trigger: true }, false, 'hybrid_algo'],
+      ['chế độ khác', 'regenerate', {}, false, 'llm'],
+    ] as const)('không chạy lại truy hồi: %s', async (_name, type, params, dryRun, mode) => {
+      mocks.fillMode = mode;
+      mocks.chat = [
+        { is_user: true, is_system: false, mes: QUESTION },
+        { is_user: false, is_system: false, mes: '旧回复' },
+      ];
+      await mocks.eventSource.emit('generation_after_commands', type, params, dryRun);
+      const lores = rebuiltLores();
+      await mocks.eventSource.emit('worldinfo_entries_loaded', lores);
+      expect(constantCodes(lores)).toEqual([]);
+    });
   });
 });
